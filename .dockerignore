@@ -1,0 +1,16 @@
+.git
+.local
+**/node_modules
+**/dist
+coverage
+test-results
+playwright-report
+prototype
+docs
+archive
+.env
+.env.*
+**/.DS_Store
+**/*.log
+apps/collector/LICENSE
+apps/collector/NOTICE

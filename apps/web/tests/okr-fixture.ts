@@ -1,0 +1,11 @@
+import type { OkrSnapshot } from '../../../packages/contracts/src/okr.js';
+export const okrFixture = (): OkrSnapshot => ({
+    context: { actorId: 'm-admin', today: '2026-11-14', currentPeriod: '2026 Q4', selectedPeriod: '2026 Q4', timezone: 'Asia/Shanghai', canManageAll: true, managedDepartmentIds: ['d1'], canCreateCompany: true, canCreateTeam: true, canCreatePersonal: true },
+    members: [{ id: 'm-admin', name: '姚金刚', kind: 'human', departmentId: 'd1', ownerMemberId: null, status: 'active' }, { id: 'm-staff', name: '林青', kind: 'human', departmentId: 'd1', ownerMemberId: null, status: 'active' }, { id: 'agent', name: '研发 Agent', kind: 'agent', departmentId: 'd1', ownerMemberId: 'm-staff', status: 'active' }],
+    departments: [{ id: 'd1', name: '产品研发部' }],
+    objectives: [{ id: 'o1', title: '交付客户管理能力', level: 'company', departmentId: null, ownerId: 'm-admin', period: '2026 Q4', alignedKrId: null, status: 'active', health: 'normal', version: 1, progress: 25, summaryOnly: false, canManage: true }],
+    keyResults: [{ id: 'kr1', objectiveId: 'o1', title: '付费客户达到十二家', ownerId: 'm-admin', mode: 'up', unit: '家', baseline: 0, target: 12, current: 3, health: 'normal', updatedDate: '2026-11-13', version: 1, progress: 25, canManage: true, canUpdate: true }],
+    projects: [{ id: 'p1', title: '客户管理一期', krId: 'kr1', departmentId: 'd1', ownerId: 'm-admin', memberIds: ['m-admin', 'm-staff', 'agent'], startDate: '2026-11-01', endDate: '2026-12-15', description: '完成客户管理交付', status: 'active', health: 'normal', version: 1, progress: 35, canManage: true, canUpdate: true, canTransfer: true }],
+    tasks: [{ id: 't1', projectId: 'p1', title: '实现客户列表', assigneeId: 'm-admin', kind: 'task', startDate: '2026-11-01', endDate: '2026-11-20', deliverable: '列表支持检索', progress: 70, status: 'doing', note: '接口联调中', dependencyIds: [], version: 1, canManage: true, canUpdate: true, canLink: true }, { id: 't2', projectId: 'p1', title: '客户模块验收', assigneeId: 'agent', kind: 'milestone', startDate: '2026-11-23', endDate: '2026-11-23', deliverable: '验收通过', progress: 0, status: 'todo', note: '', dependencyIds: ['t1'], version: 1, canManage: true, canUpdate: true, canLink: true }],
+    workLinks: [], updates: [{ id: 'u1', targetType: 'task', targetId: 't1', projectId: 'p1', summary: '创建关键任务', actorId: 'm-admin', occurredAt: '2026-11-13T03:00:00Z' }],
+});

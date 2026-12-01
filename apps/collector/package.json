@@ -1,0 +1,11 @@
+{
+  "name": "@boss-ai/collector",
+  "version": "0.1.0",
+  "description": "BOSS AI 本机项目用量采集器与配套 Skill",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": { "node": ">=24 <25" },
+  "bin": { "boss-collector": "./dist/apps/collector/src/cli.js" },
+  "files": ["dist", "NOTICE"],
+  "dependencies": { "zod": "4.6.5" }
+}

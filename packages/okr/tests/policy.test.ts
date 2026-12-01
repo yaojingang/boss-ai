@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest';
+import type { Actor } from '../../authz/src/index.js';
+import type { Graph, ObjectiveRow, KrRow, ProjectRow, TaskRow } from '../src/model.js';
+import * as p from '../src/policy.js';
+const staff: Actor = { orgId: 'org', memberId: 'staff', departmentId: 'a', grants: [] };
+const boss: Actor = { ...staff, memberId: 'boss', grants: [{ role: 'boss', scope: { kind: 'org' } }] };
+const lead: Actor = { ...staff, memberId: 'lead', grants: [{ role: 'department_lead', scope: { kind: 'department', departmentId: 'a' } }] };
+const admin: Actor = { ...staff, memberId: 'admin', grants: [{ role: 'system_admin', scope: { kind: 'org' } }] };
+const objective: ObjectiveRow = { id: 'o', title: '目标', level: 'team', departmentId: 'a', ownerId: 'lead', period: '2026 Q4', alignedKrId: null, status: 'active', health: 'normal', version: 1 };
+const kr: KrRow = { id: 'k', objectiveId: 'o', title: '结果', ownerId: 'lead', mode: 'up', unit: '项', baseline: 0, target: 10, current: 0, health: 'normal', updatedDate: null, version: 1 };
+const project: ProjectRow = { id: 'p', title: '项目', krId: 'k', departmentId: 'a', ownerId: 'lead', memberIds: ['staff', 'agent'], startDate: '2026-11-01', endDate: '2026-11-30', description: '', status: 'active', health: 'normal', version: 1 };
+const task: TaskRow = { id: 't', projectId: 'p', title: '任务', assigneeId: 'agent', kind: 'task', startDate: '2026-11-01', endDate: '2026-11-30', deliverable: '', progress: 0, status: 'todo', note: '', dependencyIds: [], version: 1 };
+const graph = (): Graph => ({ objectives: [{ ...objective }], keyResults: [{ ...kr }], projects: [{ ...project }], tasks: [{ ...task }], departments: [{ id: 'a', name: '部门' }], members: [...['staff', 'boss', 'lead', 'admin'].map(id => ({ id, name: id, kind: 'human' as const, departmentId: 'a', ownerMemberId: null, status: 'active' as const })), { id: 'agent', name: 'Agent', kind: 'agent', departmentId: 'a', ownerMemberId: 'staff', status: 'active' }] });
+describe('existing roles and explicit object responsibility', () => {
+    it('keeps pure admin outside business management, with exact department grants', () => {
+        expect(p.organizationManager(boss)).toBe(true);
+        expect(p.organizationManager(admin)).toBe(false);
+        expect(p.departmentManager(boss, null)).toBe(true);
+        expect(p.departmentManager(lead, 'a')).toBe(true);
+        expect(p.departmentManager(lead, 'b')).toBe(false);
+        expect(p.departmentManager(lead, null)).toBe(false);
+        expect(p.departmentManager(staff, 'a')).toBe(false);
+        for (const a of [boss, lead]) {
+            expect(p.managesObjective(a, objective)).toBe(true);
+            expect(p.seesObjective(a, objective)).toBe(true);
+        }
+        expect(p.managesObjective(admin, objective)).toBe(false);
+        expect(p.seesObjective(staff, objective)).toBe(false);
+        expect(p.seesObjective(lead, { ...objective, level: 'company' })).toBe(true);
+        expect(p.managesObjective(lead, { ...objective, level: 'company' })).toBe(false);
+        expect(p.managesObjective(staff, { ...objective, level: 'personal', ownerId: 'staff' })).toBe(true);
+    });
+    it('checks Agent ownership, active status, project membership and operation separation', () => {
+        const g = graph();
+        expect(p.activeMember(g, 'missing')).toBeUndefined();
+        expect(p.responsible(staff, g, 'staff')).toBe(true);
+        expect(p.responsible(staff, g, 'agent')).toBe(true);
+        expect(p.responsible(admin, g, 'agent')).toBe(false);
+        expect(p.responsible(staff, g, 'missing')).toBe(false);
+        expect(p.seesProject(staff, g, project)).toBe(true);
+        expect(p.seesProject(admin, g, project)).toBe(false);
+        expect(p.managesProject(staff, project)).toBe(false);
+        expect(p.managesProject(lead, project)).toBe(true);
+        expect(p.editsProject(lead, g, project)).toBe(true);
+        expect(p.editsProject(lead, g, { ...project, status: 'cancelled' })).toBe(false);
+        expect(p.updatesTask(staff, g, task)).toBe(true);
+        expect(p.updatesTask(admin, g, task)).toBe(false);
+        expect(p.updatesTask(lead, g, task)).toBe(true);
+        expect(p.assignable(lead, g, 'staff')).toBe(true);
+        expect(p.assignable(admin, g, 'staff')).toBe(false);
+        expect(p.assignable(staff, g, 'agent')).toBe(true);
+        expect(p.assignable(staff, g, 'missing')).toBe(false);
+        expect(p.managesKr(lead, g, kr)).toBe(true);
+        expect(p.managesKr(staff, g, kr)).toBe(false);
+        g.objectives[0] = { ...objective, status: 'closed' };
+        expect(p.openObjective(g.objectives[0])).toBe(false);
+        expect(p.editsProject(lead, g, project)).toBe(false);
+        expect(p.managesKr(lead, g, kr)).toBe(false);
+        g.members = g.members.map(m => m.id === 'agent' ? { ...m, status: 'disabled' } : m);
+        expect(p.responsible(staff, g, 'agent')).toBe(false);
+        g.projects[0] = { ...project, status: 'cancelled' };
+        expect(p.updatesTask(staff, g, task)).toBe(false);
+        const g2 = graph();
+        g2.members = g2.members.map(m => m.id === 'staff' ? { ...m, status: 'disabled' } : m);
+        expect(p.responsible(staff, g2, 'agent')).toBe(false);
+    });
+});

@@ -1,0 +1,70 @@
+{
+  "name": "boss-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "lint": "eslint apps packages scripts --max-warnings=0",
+    "typecheck": "tsc --noEmit && tsc -p apps/web/tsconfig.json",
+    "test": "vitest run --config vitest.config.ts",
+    "test:web": "vitest run --config vitest.web.config.ts",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:web:e2e": "playwright test",
+    "build": "npm run build:api && npm run build --workspace=@boss/web && npm run build:guide",
+    "build:api": "node scripts/build.mjs",
+    "verify:quick": "node scripts/run-tests.mjs quick",
+    "verify:daily": "node scripts/run-tests.mjs daily",
+    "verify": "node scripts/run-tests.mjs verify",
+    "dev": "tsx watch --env-file-if-exists=.local/dev/env apps/api/src/main.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=.local/dev/env apps/api/src/worker.ts",
+    "dev:web": "npm run dev --workspace=@boss/web",
+    "ops": "node scripts/ops.mjs",
+    "start": "node dist/apps/api/src/main.js",
+    "start:worker": "node dist/apps/api/src/worker.js",
+    "collector": "tsx apps/collector/src/cli.ts",
+    "collector:pack": "node scripts/package-collector.mjs",
+    "deploy": "node scripts/deploy.mjs",
+    "test:deployment": "vitest run --config vitest.deployment.config.ts --coverage",
+    "boss-report": "tsx apps/report/src/cli.ts",
+    "deploy:setup": "node scripts/compose-setup.mjs",
+    "release:prepare": "node scripts/release.mjs",
+    "build:guide": "node scripts/build-guide.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@nestjs/common": "12.1.2",
+    "@nestjs/core": "12.1.2",
+    "@nestjs/platform-express": "12.1.2",
+    "bullmq": "6.3.14",
+    "drizzle-orm": "0.45.4",
+    "ioredis": "5.11.1",
+    "nodemailer": "10.0.16",
+    "openid-client": "6.8.9",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.0",
+    "@testcontainers/postgresql": "12.2.0",
+    "@types/node": "24.19.1",
+    "@types/pg": "8.23.1",
+    "@vitest/coverage-v8": "5.0.3",
+    "eslint": "10.12.0",
+    "testcontainers": "12.2.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.71.1",
+    "vitest": "5.0.3"
+  }
+}

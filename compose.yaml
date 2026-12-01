@@ -1,0 +1,106 @@
+name: ${BOSS_COMPOSE_PROJECT:-boss-ai}
+x-app: &app
+  image: ${BOSS_IMAGE:-boss-ai:0.1.0}
+  build: .
+  init: true
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  stop_grace_period: 180s
+  networks: [backend]
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: boss_migration_owner
+      POSTGRES_DB: boss
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets: [postgres-password]
+    volumes: [postgres-data:/var/lib/postgresql]
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U boss_migration_owner -d boss]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0
+    restart: unless-stopped
+    command: [redis-server, /usr/local/etc/redis/redis.conf]
+    volumes: ["${BOSS_INSTALL_DIR:-.local/dev/standalone}/redis.conf:/usr/local/etc/redis/redis.conf:ro", redis-data:/data]
+    secrets: [redis-password]
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$(cat /run/secrets/redis-password)" redis-cli ping']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  bootstrap:
+    <<: *app
+    user: '0'
+    restart: 'no'
+    command: [node, scripts/compose-bootstrap.mjs]
+    env_file: ["${BOSS_INSTALL_DIR:-.local/dev/standalone}/owner.env"]
+    environment:
+      BOSS_ADMIN_EMAIL: ${BOSS_ADMIN_EMAIL:?Fill .env and run npm run deploy:setup}
+      BOSS_ADMIN_NAME: ${BOSS_ADMIN_NAME:-管理员}
+      BOSS_ORG_NAME: ${BOSS_ORG_NAME:-示例团队}
+      BOSS_DEMO_DATA: ${BOSS_DEMO_DATA:-off}
+    volumes: [public-data:/srv/public]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+  api:
+    <<: *app
+    env_file: ["${BOSS_INSTALL_DIR:-.local/dev/standalone}/api.env"]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    networks:
+      backend: {aliases: [api_blue]}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:18600/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+  worker:
+    <<: *app
+    command: [node, dist/apps/api/src/worker.js]
+    env_file: ["${BOSS_INSTALL_DIR:-.local/dev/standalone}/worker.env"]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+  gateway:
+    image: nginx@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
+    restart: unless-stopped
+    ports: ["${BOSS_BIND_ADDRESS:-127.0.0.1}:${BOSS_HTTP_PORT:-8080}:80", "${BOSS_BIND_ADDRESS:-127.0.0.1}:${BOSS_HTTPS_PORT:-8443}:443"]
+    volumes:
+      - ${BOSS_INSTALL_DIR:-.local/dev/standalone}/nginx:/etc/nginx/conf.d:ro
+      - ${BOSS_INSTALL_DIR:-.local/dev/standalone}/tls:/etc/nginx/tls:ro
+      - public-data:/srv/public:ro
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks: [backend]
+    depends_on:
+      api: {condition: service_healthy}
+  backup:
+    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    restart: unless-stopped
+    entrypoint: [/bin/sh, /opt/boss-backup.sh]
+    environment: {PGHOST: postgres, PGUSER: boss_migration_owner, PGDATABASE: boss}
+    secrets: [postgres-password]
+    volumes: ["./deploy/backup.sh:/opt/boss-backup.sh:ro", "${BOSS_INSTALL_DIR:-.local/dev/standalone}/backups:/backups"]
+    networks: [backend]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+secrets:
+  postgres-password:
+    file: ${BOSS_INSTALL_DIR:-.local/dev/standalone}/postgres-password
+  redis-password:
+    file: ${BOSS_INSTALL_DIR:-.local/dev/standalone}/redis-password
+volumes:
+  postgres-data:
+  redis-data:
+  public-data:
+networks:
+  backend:

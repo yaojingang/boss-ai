@@ -1,0 +1,48 @@
+export const ERROR_STATUS = {
+  PAIRING_CODE_INVALID: 400,
+  UNAUTHENTICATED: 401,
+  FORBIDDEN: 403,
+  CSRF_INVALID: 403,
+  NOT_FOUND: 404,
+  EMAIL_TAKEN: 409,
+  IDEMPOTENCY_CONFLICT: 409,
+  SOURCE_CONFLICT: 409,
+  IDENTITY_CONFLICT: 409,
+  DIGEST_CONFIRMED: 409,
+  VALUE_MODEL_CHANGED: 409,
+  PRICE_BOOK_CHANGED: 409,
+  MODEL_NOT_CONFIGURED: 409,
+  REASSESSMENT_BUSY: 409,
+  TASK_EDITED: 409,
+  REPORT_CONFLICT: 409,
+  SKILL_VERSION_CHANGED: 409,
+  OKR_CHANGED: 409,
+  CHANNEL_NOT_CONFIGURED: 409,
+  CHANNEL_UNAVAILABLE: 503,
+  INTEGRATION_NOT_CONFIGURED: 409,
+  INTEGRATION_UNAVAILABLE: 503,
+  LOCAL_COLLECTOR_NOT_CONFIGURED: 409,
+  LOCAL_COLLECTOR_BUSY: 409,
+  LOCAL_COLLECTOR_FAILED: 503,
+  PUSH_NOT_RETRYABLE: 409,
+  VALIDATION: 422,
+  CANNOT_DISABLE_SELF: 422,
+  LAST_ADMIN: 422,
+  EMAIL_REQUIRED_FOR_LOGIN: 422,
+  RATE_LIMITED: 429,
+} as const;
+
+export type ErrorCode = keyof typeof ERROR_STATUS;
+
+/** 领域错误：HTTP 层按 code 映射状态码；越范围一律 NOT_FOUND，避免泄露对象是否存在。 */
+export class DomainError extends Error {
+  constructor(readonly code: ErrorCode, readonly details?: unknown) {
+    super(code);
+  }
+
+  get status(): number {
+    return ERROR_STATUS[this.code];
+  }
+}
+
+export const fail = (code: ErrorCode, details?: unknown): DomainError => new DomainError(code, details);

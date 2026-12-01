@@ -1,0 +1,12 @@
+.systems-page .card { min-width: 0; }
+.systems-page .card-top h4 { overflow-wrap: anywhere; }
+.systems-page .system-icon { background: #697386; }
+.systems-page button.link { border: 0; background: none; padding: 0; font: inherit; font-size: 11.5px; color: var(--blue); cursor: pointer; }
+.systems-page button.link:disabled { color: var(--faint); cursor: not-allowed; }
+.systems-page .info { overflow-wrap: anywhere; }
+.systems-page .form-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.systems-page .system-secret { font-family: var(--mono); }
+.system-members { margin: 20px 0 0; padding: 12px 0; border: 0; display: flex; flex-wrap: wrap; gap: 12px 20px; }
+.system-members legend { padding: 0; color: var(--sub); font-size: 12px; }
+.system-members label { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.systems-page button:active:not(:disabled) { transform: translateY(1px); }

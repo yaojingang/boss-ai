@@ -1,0 +1,21 @@
+# 本机扫描数据，含项目名与指令摘要
+prototype/assets/usage-data.js
+prototype/assets/usage-trend.js
+
+# 早期原型归档，只留本地
+archive/
+
+node_modules/
+dist/
+coverage/
+.local/
+test-results/
+playwright-report/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.tsbuildinfo
+# 采集器打包时从根目录复制的许可证。
+/apps/collector/LICENSE
+/apps/collector/NOTICE

@@ -1,0 +1,93 @@
+name: ${BOSS_DEPLOY_PROJECT:?Use scripts/deploy.mjs}
+x-app: &app
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  stop_grace_period: 180s
+  networks: [backend]
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: boss_migration_owner
+      POSTGRES_DB: boss
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets: [postgres-password]
+    volumes: [postgres-data:/var/lib/postgresql]
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U boss_migration_owner -d boss']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0
+    restart: unless-stopped
+    command: [redis-server, /usr/local/etc/redis/redis.conf]
+    volumes: ["${BOSS_DEPLOY_DIR}/redis.conf:/usr/local/etc/redis/redis.conf:ro", "redis-data:/data"]
+    secrets: [redis-password]
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$(cat /run/secrets/redis-password)" redis-cli ping']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api_blue:
+    <<: *app
+    image: ${BOSS_BLUE_IMAGE:?}
+    env_file: ["${BOSS_DEPLOY_DIR}/api.env"]
+  api_green:
+    <<: *app
+    image: ${BOSS_GREEN_IMAGE:?}
+    env_file: ["${BOSS_DEPLOY_DIR}/api.env"]
+  worker_blue:
+    <<: *app
+    image: ${BOSS_BLUE_IMAGE:?}
+    command: [node, dist/apps/api/src/worker.js]
+    env_file: ["${BOSS_DEPLOY_DIR}/worker.env"]
+  worker_green:
+    <<: *app
+    image: ${BOSS_GREEN_IMAGE:?}
+    command: [node, dist/apps/api/src/worker.js]
+    env_file: ["${BOSS_DEPLOY_DIR}/worker.env"]
+  migrate:
+    <<: *app
+    image: ${BOSS_APP_IMAGE:?}
+    restart: 'no'
+    env_file: ["${BOSS_DEPLOY_DIR}/owner.env"]
+    command: [npm, run, ops, --, 'db:migrate']
+    profiles: [ops]
+  gateway:
+    image: nginx@sha256:0e52bd054126cdc040b1276c0af347aeb02a41b9cfe305d6094767ac30e97949
+    restart: unless-stopped
+    ports: ["${BOSS_BIND_ADDRESS}:${BOSS_HTTP_PORT}:80", "${BOSS_BIND_ADDRESS}:${BOSS_HTTPS_PORT}:443"]
+    volumes:
+      - ${BOSS_DEPLOY_DIR}/nginx:/etc/nginx/conf.d:ro
+      - ${BOSS_DEPLOY_DIR}/tls:/etc/nginx/tls:ro
+      - ${BOSS_DEPLOY_DIR}/public:/srv/public:ro
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    networks: [backend]
+  backup:
+    image: postgres:18-alpine@sha256:10a5c69a83035ab5239f5620d708520e8b28f5aa1f2b20143e6024532edadfb5
+    restart: unless-stopped
+    entrypoint: [/bin/sh, /opt/boss-backup.sh]
+    environment: {PGHOST: postgres, PGUSER: boss_migration_owner, PGDATABASE: boss}
+    secrets: [postgres-password]
+    volumes:
+      - ./backup.sh:/opt/boss-backup.sh:ro
+      - ${BOSS_DEPLOY_DIR}/backups:/backups
+    networks: [backend]
+secrets:
+  postgres-password:
+    file: ${BOSS_DEPLOY_DIR}/postgres-password
+  redis-password:
+    file: ${BOSS_DEPLOY_DIR}/redis-password
+volumes:
+  postgres-data:
+  redis-data:
+networks:
+  backend:

@@ -1,0 +1,6 @@
+{
+  "positive_concepts": { "boss_reporting": { "weight": 1.0, "phrases": ["boss-report", "BOSS AI", "上报 BOSS AI", "BOSS AI 日报"] } },
+  "negative_concepts": { "other_workflow": { "weight": 1.0, "exclusive": true, "phrases": ["注册 Skill", "采集器", "团队日报的权限设计"] } },
+  "fallback_positive_concepts": ["boss_reporting"],
+  "threshold": 0.7
+}

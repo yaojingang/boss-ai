@@ -1,0 +1,31 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter } from 'react-router-dom';
+import { expect,it } from 'vitest';
+import { TaskTable, type TaskView } from '../src/task-table.js';
+import { fakeApi } from './fake-api.js';
+const task:TaskView={id:'task',date:'2026-11-13',member:{id:'staff',name:'Staff'},title:'Delivery',project:'Acme',type:'产品能力',status:'done',tokens:1000,cost:1,sessions:1,score:90,grade:'A',reason:'Verified',reviewed:true,private:false,edited:false};
+const item={revision:2,reviewer:{id:'boss',name:'Reviewer'},fromScore:85,toScore:90,reason:'Additional evidence',createdAt:'2026-11-13T00:00:00Z',modelVersion:'v2',fromGrade:'A',toGrade:'A',legacy:false};
+it('expands review records, loads the next page, and marks incomplete legacy facts',async()=>{
+  fakeApi({'GET /api/tasks/task/reviews':call=>({status:200,body:call.path.includes('before=2')?{items:[{...item,revision:1,fromScore:null,createdAt:null,reviewer:null,reason:null,legacy:true}],nextBefore:null}:{items:[item],nextBefore:2}})});
+  render(<MemoryRouter><TaskTable title="Tasks" tasks={[task]} onChanged={()=>{}}/></MemoryRouter>);
+  await userEvent.click(screen.getByRole('button',{name:'复核记录：Delivery'}));
+  expect(await screen.findByText('Additional evidence')).toBeInTheDocument();
+  expect(screen.getByText('85 → 90')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button',{name:'更多复核记录'}));
+  expect(await screen.findByText('原分数未记录 → 90')).toBeInTheDocument();
+  expect(screen.getByText('历史复核，部分信息未留存')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button',{name:'复核记录：Delivery'}));
+  expect(screen.queryByText('Additional evidence')).not.toBeInTheDocument();
+});
+it('does not submit empty review scores or reasons and shows history read errors',async()=>{
+  fakeApi({'GET /api/tasks/task/reviews':()=>({status:404})});
+  render(<MemoryRouter><TaskTable title="Tasks" tasks={[task]} canReview ownerId="boss" onChanged={()=>{}}/></MemoryRouter>);
+  await userEvent.click(screen.getByRole('button',{name:'复核：Delivery'}));
+  expect(screen.getByRole('button',{name:'保存'})).toBeDisabled();
+  await userEvent.type(screen.getByLabelText('复核理由'),'Evidence');await userEvent.clear(screen.getByLabelText('复核分'));
+  expect(screen.getByRole('button',{name:'保存'})).toBeDisabled();
+  await userEvent.click(screen.getByRole('button',{name:'取消'}));
+  await userEvent.click(screen.getByRole('button',{name:'复核记录：Delivery'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('复核记录加载失败');
+});

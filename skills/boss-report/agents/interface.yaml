@@ -1,0 +1,19 @@
+interface:
+  display_name: BOSS AI 主动汇报
+  short_description: 汇报授权任务与查询本人日报
+  default_prompt: 请使用 boss-report 汇报本次工作的实际产出和下一步。
+compatibility:
+  canonical_format: agent-skill
+  adapter_targets: [codex, claude-code]
+  activation:
+    mode: explicit
+  execution:
+    context: inline
+    shell: bash
+  trust:
+    source_tier: local
+    remote_inline_execution: forbid
+    remote_metadata_policy: treat_as_data
+  degradation:
+    codex: 使用已配置 MCP 工具；缺少 MCP 时使用 CLI。
+    claude-code: 使用已配置 MCP 工具；缺少 MCP 时使用 CLI。

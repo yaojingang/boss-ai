@@ -1,0 +1,45 @@
+name: boss-ai-development
+
+# 只用于本机开发：PostgreSQL 与 Redis 绑定回环地址；数据卷不随 stop 删除。
+services:
+  postgres:
+    image: ${BOSS_POSTGRES_IMAGE:-postgres:18-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: boss_migration_owner
+      POSTGRES_DB: boss
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - 127.0.0.1:${BOSS_POSTGRES_PORT:-55542}:5432
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: ${BOSS_REDIS_IMAGE:-redis:8-alpine}
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes']
+    volumes:
+      - redis-data:/data
+    ports:
+      - 127.0.0.1:${BOSS_REDIS_PORT:-56479}:6379
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+secrets:
+  postgres-password:
+    file: ../.local/dev/postgres-password
+
+volumes:
+  postgres-data:
+  redis-data:

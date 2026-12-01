@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "使用 boss-report 汇报这次工作的实际产出",
+    "把已完成的任务上报 BOSS AI",
+    "查询 BOSS AI 日报",
+    "请使用 boss-report 更新本次任务状态"
+  ],
+  "should_not_trigger": [
+    "帮我写一篇公众号文章",
+    "修改后端登录逻辑",
+    "生成项目开发方案"
+  ],
+  "near_neighbor": [
+    "给 BOSS AI 注册 Skill",
+    "启动 BOSS AI 采集器同步",
+    "查询团队日报的权限设计"
+  ]
+}
