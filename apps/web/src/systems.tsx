@@ -9,7 +9,7 @@ import { LiekanIntegration } from './liekan.js';
 
 const capabilities = [
   ['G', '#16181d', 'Gitee / GitHub', '提交、PR、合并作为任务产出证据，按提交邮箱匹配成员。', 'Webhook'],
-  ['飞', '#3370ff', '飞书', '文档产出证据、组织架构同步。日报渠道在“推送与总结”配置。', '开放平台'],
+  ['飞', '#3370ff', '飞书', '文档产出证据、组织架构同步。日报渠道在“消息推送”配置。', '开放平台'],
   ['O', '#7c5cfc', 'OpenAI / Anthropic 组织用量', '团队 API Key 的官方用量接口，按日对账成本。', 'Admin API'],
 ] as const;
 const failureMessage = (error: unknown, fallback: string) => error instanceof ApiError && error.status === 401 ? '会话已过期，请重新登录'
@@ -83,7 +83,7 @@ export function SystemsPage() {
       all.push(...more.items);
       cursor = more.nextCursor;
     }
-    setMembers(all.filter(member => member.status === 'active' && member.email));
+    setMembers(all.filter(member => member.status === 'active'));
     setKeys([...result.items]);
     setKeyCursor(result.nextCursor);
     setReady(true);
@@ -146,8 +146,8 @@ export function SystemsPage() {
             <div className="form-grid"><label className="field">接口权限<input className="input" value={scopes} disabled={busy || !!secret} onChange={event => setScopes(event.target.value)} /><span>事件使用 events:write；用量使用 usage:write；Skill 使用 skills:register、skills:run；主动汇报使用 tasks:report，多个权限用逗号分隔</span></label>
               <label className="field">有效期<input type="datetime-local" className="input" value={expiresAt} disabled={busy || !!secret} onChange={event => setExpiresAt(event.target.value)} /><span>留空表示长期有效</span></label></div>
             <fieldset className="system-members" disabled={busy || !ready || !!secret}><legend>授权成员</legend>
-              {members.map(member => <label key={member.id}><input type="checkbox" checked={allowed.includes(member.id)} onChange={event => setAllowed(previous => event.target.checked ? [...previous, member.id] : previous.filter(id => id !== member.id))} />{member.name} · {member.email}</label>)}
-              {ready && !members.length && <span className="muted">请先在“成员与权限”添加有邮箱的在职成员</span>}
+              {members.map(member => <label key={member.id}><input type="checkbox" checked={allowed.includes(member.id)} onChange={event => setAllowed(previous => event.target.checked ? [...previous, member.id] : previous.filter(id => id !== member.id))} />{member.name} · {member.email ?? 'Agent 员工'}</label>)}
+              {ready && !members.length && <span className="muted">请先在“成员权限”添加在职成员</span>}
             </fieldset>
             <div className="form-actions"><button className="btn solid" disabled={busy || !ready || !!secret || !input.success || !futureExpiry}>生成密钥</button></div>
           </form>

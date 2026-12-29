@@ -66,7 +66,7 @@ export function Breadcrumb({ module, title, period }: {
     module: Module;
     title: string;
     period: string;
-}) { const names = { okr: 'OKR 管理', projects: '关键项目', 'key-tasks': '关键任务' }; return <nav className="okr-breadcrumb" aria-label="当前位置"><Link to={`/${module}?period=${encodeURIComponent(period)}`}>{names[module]}</Link><span>/</span><span>{title}</span></nav>; }
+}) { const names = { okr: 'OKR管理', projects: '关键项目', 'key-tasks': '关键任务' }; return <nav className="okr-breadcrumb" aria-label="当前位置"><Link to={`/${module}?period=${encodeURIComponent(period)}`}>{names[module]}</Link><span>/</span><span>{title}</span></nav>; }
 export const canCreateProjectFor = (s: OkrSnapshot, k: OkrKeyResult) => (k.canManage || k.canUpdate && s.context.canCreateTeam) && s.objectives.some(o => o.id === k.objectiveId && ['draft', 'active'].includes(o.status));
 export const projectOpen = (s: OkrSnapshot, id: string) => s.projects.some(p => p.id === id && !['completed', 'cancelled'].includes(p.status));
 export const canChangeTask = (s: OkrSnapshot, t: OkrTask) => t.canUpdate && (t.status !== 'cancelled' || t.canManage) && projectOpen(s, t.projectId);

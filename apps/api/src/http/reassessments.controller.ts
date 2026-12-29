@@ -8,11 +8,11 @@ export function createReassessmentsController({ reassessments, request, limiter 
   class ReassessmentsController {
     @Get()
     async view(@Req() req: HttpRequest) {
-      return reassessments.view((await request.require(req)).actor);
+      return reassessments.view((await request.require(req, { scope: 'admin:data:read' })).actor);
     }
     @Post()
     async create(@Req() req: HttpRequest, @Body() body: unknown) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       await enforce(limiter, 'reassessment:' + actor.memberId, 5, 60_000);
       return reassessments.create(actor, body);
     }

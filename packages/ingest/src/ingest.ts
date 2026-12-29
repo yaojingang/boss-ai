@@ -1,10 +1,11 @@
 import { fail } from '../../iam/src/errors.js';
 import type { PoolClient } from 'pg';
-import { redactSummary, sessionItemSchema, usageItemSchema, type ItemResult, type SessionItem, type UsageItem } from '../../contracts/src/collector.js';
+import { redactSummary, redactText, sessionItemSchema, usageItemSchema, type ItemResult, type SessionItem, type UsageItem } from '../../contracts/src/collector.js';
 import { lockPrices } from '../../pricing/src/context.js';
 import { assertUsageCostRange, lockUsageDays, rollupUsage } from './costs.js';
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
 import type { DeviceContext } from './devices.js';
+import { readAllowedCollectorTools } from './workbenches.js';
 
 function validate<T>(items: readonly unknown[], parse: (item: unknown) => { success: true; data: T } | { success: false; error: { issues: { path: PropertyKey[]; message: string }[] } }) {
   const valid: { index: number; item: T }[] = [];
@@ -31,27 +32,56 @@ export class IngestService {
 
   async recordSessions(device: DeviceContext, items: readonly unknown[]): Promise<ItemResult[]> {
     const { valid, results } = validate<SessionItem>(items, item => sessionItemSchema.safeParse(item));
+    const accepted: number[] = [];
     await withOrgTransaction(this.pool, device, async ({ client }) => {
       const uploadPrompts = (await client.query<{ enabled: boolean }>('SELECT upload_prompt_summaries AS enabled FROM boss.orgs WHERE id=$1 FOR SHARE', [device.orgId])).rows[0]!.enabled;
-      const unique = lastPerKey(valid, ({ item }) => `${item.tool}\u0000${item.externalId}`);
+      const allowedTools = await readAllowedCollectorTools(client);
+      const allowed: { index: number; item: SessionItem }[] = [];
+      for (const entry of valid) {
+        if (!allowedTools.has(entry.item.tool)) {
+          results.push({ index: entry.index, status: 'rejected', reason: 'tool:UNKNOWN_TOOL' });
+        } else {
+          allowed.push(entry);
+          accepted.push(entry.index);
+        }
+      }
+      const unique = lastPerKey(allowed, ({ item }) => `${item.tool}\u0000${item.externalId}`);
       if (unique.length) {
         const column = <K extends keyof SessionItem>(key: K) => unique.map(({ item }) => item[key] ?? null);
         await client.query(
-          `INSERT INTO boss.ai_sessions (org_id, member_id, device_id, tool, external_id, parent_external_id, project, prompt_summary, turns, started_at, ended_at, updated_at)
-           SELECT $1, $2, $3, t.tool, t.external_id, t.parent_external_id, t.project, t.prompt_summary, t.turns, t.started_at, t.ended_at, $12
-             FROM unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::int[], $10::timestamptz[], $11::timestamptz[])
-                  AS t(tool, external_id, parent_external_id, project, prompt_summary, turns, started_at, ended_at)
+          `INSERT INTO boss.ai_sessions (
+             org_id, member_id, device_id, tool, external_id, parent_external_id, project,
+             prompt_summary, task_summary, task_status, next_steps, summary_source,
+             turns, started_at, ended_at, updated_at
+           )
+           SELECT $1, $2, $3, t.tool, t.external_id, t.parent_external_id, t.project,
+                  t.prompt_summary, t.task_summary, t.task_status, t.next_steps, t.summary_source,
+                  t.turns, t.started_at, t.ended_at, $16
+             FROM unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::text[], $13::int[], $14::timestamptz[], $15::timestamptz[])
+                  AS t(tool, external_id, parent_external_id, project, prompt_summary, task_summary, task_status, next_steps, summary_source, turns, started_at, ended_at)
            ON CONFLICT (org_id, member_id, tool, external_id) DO UPDATE SET
              device_id = EXCLUDED.device_id, parent_external_id = EXCLUDED.parent_external_id, project = EXCLUDED.project,
-             prompt_summary = EXCLUDED.prompt_summary, turns = EXCLUDED.turns, started_at = EXCLUDED.started_at,
+             prompt_summary = EXCLUDED.prompt_summary, task_summary = EXCLUDED.task_summary, task_status = EXCLUDED.task_status,
+             next_steps = EXCLUDED.next_steps, summary_source = EXCLUDED.summary_source,
+             turns = EXCLUDED.turns, started_at = EXCLUDED.started_at,
              ended_at = EXCLUDED.ended_at, updated_at = EXCLUDED.updated_at`,
-          [device.orgId, device.memberId, device.deviceId, column('tool'), column('externalId'), column('parentExternalId'), column('project'),
-            unique.map(({ item }) => uploadPrompts ? redactSummary(item.promptSummary) : null), column('turns'), column('startedAt'), column('endedAt'), this.now()],
+          [
+            device.orgId, device.memberId, device.deviceId,
+            column('tool'), column('externalId'), column('parentExternalId'), column('project'),
+            unique.map(({ item }) => uploadPrompts ? redactSummary(item.promptSummary) : null),
+            unique.map(({ item }) => uploadPrompts ? redactText(item.taskSummary, 120) : null),
+            unique.map(({ item }) => uploadPrompts ? (item.taskStatus ?? null) : null),
+            unique.map(({ item }) => JSON.stringify(uploadPrompts
+              ? (item.nextSteps ?? []).map(step => redactText(step, 60)).filter((step): step is string => Boolean(step)).slice(0, 3)
+              : [])),
+            unique.map(({ item }) => uploadPrompts && item.taskSummary ? (item.summarySource ?? null) : null),
+            column('turns'), column('startedAt'), column('endedAt'), this.now(),
+          ],
         );
       }
       await this.markSynced(client, device);
     });
-    return this.merge(results, valid.map(({ index }) => index));
+    return this.merge(results, accepted);
   }
 
   async recordUsage(device: DeviceContext, items: readonly unknown[]): Promise<ItemResult[]> {

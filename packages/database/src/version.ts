@@ -1,4 +1,4 @@
-export const LATEST_SCHEMA_VERSION = '0022_okr_management';
+export const LATEST_SCHEMA_VERSION = '0033_task_monthly_indexes';
 
 export interface MigrationVersion {
   readonly id: string;
@@ -75,6 +75,39 @@ export const MIGRATION_MANIFEST: readonly MigrationManifestEntry[] = [{
 }, {
   id: '0022_okr_management',
   checksum: 'e55f34a266c0d1aab7548b90709614b97953c46b631a25ae74ab8607d4dac5ef',
+}, {
+  id: '0023_site_settings',
+  checksum: '14e3391698d3a161a3f5798a5316a05384bd2d280701e8af6ba6a3c4d305aa87',
+}, {
+  id: '0024_admin_cli_tokens',
+  checksum: '3b7d941757bf32b652028d550c486e8ae8818a46cc03a3d7dfba604568c676b5',
+}, {
+  id: '0025_web_releases',
+  checksum: 'f5d8d9e61dbd1507b834fde90e2b599cdad82b7ac1e0c3231ec088e94810c030',
+}, {
+  id: '0026_web_releases_v2',
+  checksum: '01ff71103761eeb186fba93d9b307ffebf5d0ffe1bb105e0300610a991e4cac7',
+}, {
+  id: '0027_collector_policy_heartbeat',
+  checksum: '85e0405549344b853200a64f0599c850f81122ca39ed610e1004daae335b3227',
+}, {
+  id: '0028_multi_tool_collectors',
+  checksum: 'b217561f0f011c3c25c3a5610dee135182a843f1273c041cb424f3cb75aae930',
+}, {
+  id: '0029_ai_workbenches',
+  checksum: '578353091a2963832639bd18b132c2efb106a5ab26b8c3b52e5c417bcd70bbd7',
+}, {
+  id: '0030_permanent_admin_cli_tokens',
+  checksum: '5979391bbd4dcb478072dd8e341de50111947295e0a93ab4c7c8bbc0a9635ecc',
+}, {
+  id: '0031_admin_username',
+  checksum: 'a80fc1731b62cc53b7104e10dda4a426e650df2aa0fa54df1fa5a22915453fbb',
+}, {
+  id: '0032_session_summaries_and_llm_settings',
+  checksum: '472312df8bac7daf82d6e21b1ae1b44772a13eb360b3ea3a621363b57c574906',
+}, {
+  id: '0033_task_monthly_indexes',
+  checksum: '8a73ac5c684e59ed29b634fe91b452e5be03ded5190ac4f9f265f036cbbccfcd',
 }];
 
 const ID = /^\d{4}_[a-z0-9_]+$/;

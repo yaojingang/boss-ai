@@ -6,6 +6,7 @@ import { DomainError } from '../../iam/src/errors.js';
 import { MemberService } from '../../iam/src/members.js';
 import { DeviceService } from '../../ingest/src/devices.js';
 import { IngestService } from '../../ingest/src/ingest.js';
+import { emptyUsageToolCounts } from '../../contracts/src/collector.js';
 import { DashboardService } from '../src/dashboard.js';
 
 let database: TestDatabase;
@@ -116,7 +117,7 @@ describe('summary', () => {
     expect(summary.models.map(model => model.model)).toEqual(['gpt-6.1', 'claude-opus']);
     const yao = summary.members.find(member => member.id === ids.yao)!;
     expect(yao.daily.slice(-2)).toEqual([1_001_100, 3_502_700]);
-    expect(yao.tools).toEqual({ codex: 4_003_200, claude_code: 500_600, api:0 });
+    expect(yao.tools).toEqual({ ...emptyUsageToolCounts(), codex: 4_003_200, claude_code: 500_600, api: 0 });
     expect(yao.topModel).toBe('gpt-6.1');
     expect(yao.today).toMatchObject({ total: 3_502_700, sessions: 2 });
     expect(summary.members.map(member => member.name)).toEqual(['Acme 管理员', '研发员工']);
@@ -131,9 +132,15 @@ describe('summary', () => {
     expect(summary.price.sample).toBe(true);
   });
 
-  it('supports 14 and 30 day ranges', async () => {
+  it('supports 14 and 30 day ranges and natural month ranges', async () => {
     expect((await dashboard.summary(await actor(ids.yao), { days: 14 })).daily).toHaveLength(14);
     expect((await dashboard.summary(await actor(ids.yao), { days: 30 })).range.from).toBe('2026-10-11');
+    const monthly = await dashboard.summary(await actor(ids.yao), { month: '2026-11' });
+    expect(monthly.range).toMatchObject({ month: '2026-11', from: '2026-11-01', to: '2026-11-09', effectiveDays: 9, isCurrentMonth: true });
+    expect(monthly.daily).toHaveLength(9);
+    const pastMonth = await dashboard.summary(await actor(ids.yao), { month: '2026-10' });
+    expect(pastMonth.range).toMatchObject({ month: '2026-10', from: '2026-10-01', to: '2026-10-31', effectiveDays: 31, isCurrentMonth: false });
+    expect(await code(dashboard.summary(await actor(ids.yao), { month: '2026-12' }))).toBe('VALIDATION');
   });
 });
 
@@ -149,10 +156,15 @@ describe('tasks', () => {
     await insert(ids.yao, '老板任务', false, null);
     const lead = await dashboard.tasks(await actor(ids.lead), { days: 7 });
     expect(lead.items.map(task => [task.title, task.score, task.grade])).toEqual([['研发任务', 85, 'A']]);
-    expect(lead.statistics.total).toMatchObject({count:1,scored:1,a:1});
-    expect((await dashboard.tasks(await actor(ids.staff), { days:7 })).statistics.total.count).toBe(2);
-    expect((await dashboard.tasks(await actor(ids.staff), { days: 7 })).items.map(task => task.title).sort()).toEqual(['研发任务', '研发私事']);
+    expect(lead.statistics.total).toMatchObject({ count: 1, scored: 1, a: 1, doneCount: 1, doneScoreSum: 85 });
+    const staffSelf = await dashboard.tasks(await actor(ids.staff), { days: 7 });
+    expect(staffSelf.statistics.total.count).toBe(2);
+    // 本人与负责人看到的工作完成数与工作总分严格一致（均排除私人事务）
+    expect(staffSelf.statistics.total).toMatchObject({ doneCount: 1, doneScoreSum: 85, privateCount: 1 });
+    expect(staffSelf.items.map(task => task.title).sort()).toEqual(['研发任务', '研发私事']);
     expect((await dashboard.tasks(await actor(ids.yao), { days: 7 })).items.map(task => task.title).sort()).toEqual(['研发任务', '老板任务']);
+    const monthlyTasks = await dashboard.tasks(await actor(ids.lead), { month: '2026-11' });
+    expect(monthlyTasks.statistics.projects).toEqual(expect.arrayContaining([expect.objectContaining({ project: 'boss-ai', doneCount: 1, doneScoreSum: 85 })]));
   });
 });
 

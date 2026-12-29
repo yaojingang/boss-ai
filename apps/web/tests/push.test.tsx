@@ -91,7 +91,7 @@ describe('push page', () => {
     expect(within(row('员工日报草稿')).getByRole('button', { name: '停用员工日报草稿' })).toBeDisabled();
     const preview = screen.getByLabelText('团队日报卡片预览');
     expect(within(preview).getByText('团队日报 · 11/09 周一')).toBeInTheDocument();
-    expect(within(preview).getByText('Acme 管理员 · 价值分 62 · 任务 43')).toBeInTheDocument();
+    expect(within(preview).getByText('Acme 管理员 · 均分 6.2 · 任务 43')).toBeInTheDocument();
     expect(within(preview).getByText('缓存读取占 97%')).toBeInTheDocument();
   });
 

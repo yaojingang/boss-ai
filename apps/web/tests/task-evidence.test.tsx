@@ -12,6 +12,6 @@ describe('task evidence display',()=>{
   });
   it('keeps session evidence readable when no Git output exists',()=>{
     render(<MemoryRouter><TaskTable title="任务台账" tasks={[task]} onChanged={()=>{}} /></MemoryRouter>);
-    expect(screen.getByText('2 个会话')).toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'对话详情：Deliver product'})).toHaveTextContent('2 个会话');
   });
 });

@@ -2,9 +2,41 @@ import { z } from 'zod';
 
 export const TASK_TYPES = ['客户交付', '商机', '产品能力', '开源资产', '降本', '研发效率', '例行维护', '个人与行政'] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
+export const EXCLUDED_WORK_SCORE_TYPES = ['个人与行政'] as const;
 export type Grade = 'A' | 'B' | 'C' | 'D';
 export type TaskStatus = 'done' | 'doing';
 export const businessDateSchema = z.iso.date().refine(value=>!value.startsWith('0000'),{message:'INVALID_DATE'});
+export const businessMonthSchema = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/, { message: 'INVALID_MONTH' });
+
+/** 底层 0–100 整数（等价于 10 分制十分位）换算为 10 分制数值，保留 1 位小数精度且避免浮点漂移。 */
+export function toPoints10(score100: number): number {
+  return Math.round(score100) / 10;
+}
+
+/** 精确十进制求和：对整数十分位总和一次性除以 10。 */
+export function sumPoints10(score100Sum: number): number {
+  return Math.round(score100Sum) / 10;
+}
+
+/** 10 分制统一格式化：整分默认紧凑展示（如 8），带小数保留 1 位（如 7.5）；fixed=true 恒定 1 位小数。 */
+export function formatPoints10(score100: number, options?: { readonly fixed?: boolean }): string {
+  const value = Math.round(score100) / 10;
+  if (options?.fixed) return value.toFixed(1);
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+/** 10 分制输入（0–10，步长 0.1）转换为底层 0–100 整数存储值。 */
+export function fromPoints10Input(points10: number): number {
+  return Math.round(points10 * 10);
+}
+
+/** 业务工作总分计入口径：已完成、非私人且非「个人与行政」的任务计入工作完成数与价值总分。 */
+export function isWorkScoredTask(task: { readonly status: TaskStatus; readonly private?: boolean; readonly type?: string | null }): boolean {
+  if (task.private) return false;
+  if (task.status !== 'done') return false;
+  if (task.type && (EXCLUDED_WORK_SCORE_TYPES as readonly string[]).includes(task.type)) return false;
+  return true;
+}
 export interface ModelQuota { readonly enabled: boolean; readonly used: number; readonly limit: number; readonly remaining: number }
 export interface GradeBands { readonly A: number; readonly B: number; readonly C: number }
 export const DEFAULT_GRADE_BANDS: GradeBands = { A: 80, B: 60, C: 40 };
@@ -86,5 +118,10 @@ export const taskEditSchema = z.object({
 
 export const reviewSchema = z.object({
   score,
+  reason: z.string().trim().min(1).max(200),
+}).strict();
+
+export const reviewPoints10Schema = z.object({
+  points: z.number().min(0).max(10).refine(value => Math.abs(Math.round(value * 10) - value * 10) < 1e-6, { message: '最多保留 1 位小数' }),
   reason: z.string().trim().min(1).max(200),
 }).strict();

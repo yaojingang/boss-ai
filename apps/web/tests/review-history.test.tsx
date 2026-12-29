@@ -11,9 +11,9 @@ it('expands review records, loads the next page, and marks incomplete legacy fac
   render(<MemoryRouter><TaskTable title="Tasks" tasks={[task]} onChanged={()=>{}}/></MemoryRouter>);
   await userEvent.click(screen.getByRole('button',{name:'复核记录：Delivery'}));
   expect(await screen.findByText('Additional evidence')).toBeInTheDocument();
-  expect(screen.getByText('85 → 90')).toBeInTheDocument();
+  expect(screen.getByText('8.5 分 → 9 分')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button',{name:'更多复核记录'}));
-  expect(await screen.findByText('原分数未记录 → 90')).toBeInTheDocument();
+  expect(await screen.findByText('原分数未记录 → 9 分')).toBeInTheDocument();
   expect(screen.getByText('历史复核，部分信息未留存')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button',{name:'复核记录：Delivery'}));
   expect(screen.queryByText('Additional evidence')).not.toBeInTheDocument();

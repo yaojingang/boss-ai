@@ -56,7 +56,7 @@ async function install(page, { app = false, email = false, callbacks = false, qu
 test('manages push rules, sends a test message and previews the team digest card', async ({ page }) => {
   await install(page);
   await page.goto('/push');
-  await expect(page.getByRole('heading', { level: 1, name: '推送与总结' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: '消息推送' })).toBeVisible();
   const team = page.getByRole('row', { name: /团队日报汇总/ });
   await expect(team).toContainText('次日 09:00');
   await expect(team).toContainText('启用');

@@ -17,7 +17,7 @@ test('opens review history and retains a bounded table on mobile',async({page})=
     return json(route,{range:{from:'2026-11-07',to:'2026-11-13'},byGrade:{A:1,B:0,C:0,D:0,pending:0},tokensByGrade:{A:1000,B:0,C:0,D:0,pending:0},items:[{id:'task',date:'2026-11-13',member:{id:'staff',name:'Staff'},title:'Acme delivery',project:'Acme',type:'产品能力',status:'done',tokens:1000,cost:1,sessions:1,score:85,grade:'A',reason:'Evidence',reviewed:true,private:false,edited:false}]});
   });
   await page.goto('/tasks');await page.getByRole('button',{name:'复核记录：Acme delivery'}).click();
-  await expect(page.getByText('原分数未记录 → 85')).toBeVisible();
+  await expect(page.getByText('原分数未记录 → 8.5 分')).toBeVisible();
   await expect(page.getByText('历史复核，部分信息未留存')).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });

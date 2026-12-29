@@ -3,8 +3,15 @@
 每位成员在“AI 工作台采集”页生成本人配对码，并下载安装包。成员电脑需要 Node.js 24。
 
 ```bash
+npm install -g "https://boss.example.com/downloads/boss-ai-collector-0.1.0.tgz" && boss-collector setup <本人配对码> --server https://boss.example.com
+```
+
+也可分步执行：
+
+```bash
 npm install -g "https://boss.example.com/downloads/boss-ai-collector-0.1.0.tgz"
 boss-collector pair <本人配对码> --server https://boss.example.com
+boss-collector discover
 boss-collector projects add "/完整/工作项目目录"
 boss-collector scan
 boss-collector sync
@@ -28,7 +35,15 @@ boss-collector stop
 
 空项目清单不采集；projects all 显式允许所有项目。目录包含子目录，按真实路径及符号链接目标过滤。移除项目仅影响之后的采集，已上传记录保留。
 
-macOS 使用用户 LaunchAgent，Windows 使用当前用户计划任务，登录后恢复同步。Linux 或 start --session 仅运行本次后台进程。Windows 的原生自启需在 Windows 设备完成验收。升级前 stop，重新安装后 start；配对和项目清单保留。
+macOS 使用用户 LaunchAgent，Windows 使用当前用户计划任务，启用 systemd 的 Linux 使用用户级 `systemd --user` 服务，登录后恢复同步；无 systemd 的 Linux 或 `start --session` 仅运行本次后台进程。Windows 的原生自启需在 Windows 设备完成验收。升级前 stop，重新安装后 start；配对和项目清单保留。
+
+## 网页后台目录与本地关键词筛选
+
+绑定后，采集器在保活心跳中仅上报近 30 天本地发现项目的脱敏目录名与不可逆路径哈希（完整磁盘路径仍留在本机）。设备所有者本人可在网页“AI 工作台采集”页直接勾选需要推送的工作项目、配置本机隐私排除词（黑名单）或为混杂目录配置工作关键词，策略会在下次心跳（默认 15 分钟内）自动拉取生效，且所有关键词匹配完全在本机离线执行。
+
+## Claude Code 准实时 Hook
+
+`setup` 会为本机已安装的 Claude Code 自动配置非阻塞 `Stop` / `SessionEnd` Hook（带 60 秒冷却防抖，不阻塞终端输出）；也可手工运行 `boss-collector hook install claude` 或 `boss-collector hook uninstall claude` 管理。
 
 先升级服务端，再升级采集器。新采集器通过 POST /v1/devices/status 读取组织隐私策略，并上报待上传数量和固定诊断码；旧服务端缺少该接口时会拒绝同步。
 

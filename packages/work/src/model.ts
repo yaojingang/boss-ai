@@ -1,12 +1,16 @@
 import type { DigestOutput } from '../../contracts/src/tasks.js';
 import type { ValueModel } from '../../contracts/src/value-models.js';
 
-/** 交给模型的候选任务：只有项目名、脱敏的指令摘要和统计数字，没有对话原文。 */
+/** 交给模型的候选任务：只有项目名、脱敏的指令摘要/会话一句话总结和统计数字，没有对话原文。 */
 export interface CandidateInput {
   readonly index: number;
   readonly events?: readonly { readonly action: string; readonly title: string }[];
   readonly project: string;
   readonly prompts: readonly string[];
+  /** 采集器本机按会话逐条生成的一句话任务总结。 */
+  readonly sessionSummaries?: readonly string[];
+  /** 采集器本机按会话提取的后续待办。 */
+  readonly sessionNextSteps?: readonly string[];
   readonly sessions: number;
   readonly subAgentSessions: number;
   readonly turns: number;

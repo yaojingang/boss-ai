@@ -35,6 +35,8 @@
     "deploy": "node scripts/deploy.mjs",
     "test:deployment": "vitest run --config vitest.deployment.config.ts --coverage",
     "boss-report": "tsx apps/report/src/cli.ts",
+    "boss-admin": "tsx apps/admin-cli/src/cli.ts",
+    "build:admin-cli": "node scripts/build-admin-cli.mjs",
     "deploy:setup": "node scripts/compose-setup.mjs",
     "release:prepare": "node scripts/release.mjs",
     "build:guide": "node scripts/build-guide.mjs"

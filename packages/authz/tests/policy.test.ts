@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canSeeMember, permissionsOf, reachFor, ROLES, VISIBILITY, type Actor } from '../src/index.js';
+import { canSeeMember, isSuperAdmin, permissionsOf, reachFor, ROLES, VISIBILITY, type Actor } from '../src/index.js';
 
 const DEPT = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -24,6 +24,18 @@ describe('roles', () => {
   it('declares the four prototype roles with scopes', () => {
     expect(Object.keys(ROLES)).toEqual(['employee', 'department_lead', 'boss', 'system_admin']);
     expect(ROLES.department_lead.scope).toBe('department');
+  });
+
+  it('restricts CLI administration and web deployment strictly to org-level system_admin', () => {
+    expect(isSuperAdmin(employee)).toBe(false);
+    expect(isSuperAdmin(lead)).toBe(false);
+    expect(isSuperAdmin(boss)).toBe(false);
+    expect(isSuperAdmin({ ...base, grants: [{ role: 'system_admin', scope: { kind: 'department', departmentId: DEPT } }] })).toBe(false);
+    expect(isSuperAdmin(admin)).toBe(true);
+    expect(permissionsOf(admin).has('boss.cli.admin')).toBe(true);
+    expect(permissionsOf(admin).has('boss.web.deploy')).toBe(true);
+    expect(permissionsOf(boss).has('boss.cli.admin')).toBe(false);
+    expect(permissionsOf(boss).has('boss.web.deploy')).toBe(false);
   });
 });
 

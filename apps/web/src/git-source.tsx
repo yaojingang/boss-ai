@@ -61,7 +61,7 @@ export function GitSourcePanel({ source, onCreated, onClose }: { source: SourceV
       <div className="form-grid"><label className="field">接入名称<input className="input" maxLength={120} value={name} onChange={event => setName(event.target.value)} /></label>
         <label className="field">代码平台<select className="input" value={provider} onChange={event => setProvider(event.target.value as 'github' | 'gitee')}><option value="github">GitHub</option><option value="gitee">Gitee</option></select></label>
         <label className="field">仓库路径<input className="input" placeholder="owner/repository" maxLength={200} value={repository} onChange={event => setRepository(event.target.value)} /></label>
-        <label className="field">项目名<input className="input" aria-label="项目名" maxLength={200} value={project} onChange={event => setProject(event.target.value)} /><span>与 AI 工作台采集的项目名一致</span></label></div>
+        <label className="field">项目名<input className="input" aria-label="项目名" maxLength={200} value={project} onChange={event => setProject(event.target.value)} /><span>与本机采集的项目名一致</span></label></div>
       <div className="form-actions"><button className="btn solid" disabled={busy || !input.success}>保存 Git 接入</button></div>
     </form> : <>
       <div className="panel-body">

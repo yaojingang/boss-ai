@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { DepartmentView, GrantView, MemberView, Page } from '../../../packages/contracts/src/members.js';
+import { adminPathSchema, type SiteSettingsView } from '../../../packages/contracts/src/site.js';
 import { api, ApiError } from './api.js';
 import { can, ROLE_LABEL, useAuth } from './auth.js';
+import { adminHref } from './base-path.js';
 
 interface VisibilityRow {
   readonly role: string;
@@ -23,6 +25,8 @@ const ERROR_TEXT: Record<string, string> = {
   FORBIDDEN: '没有权限执行此操作',
   CANNOT_DISABLE_SELF: '不能停用自己',
   LAST_ADMIN: '组织至少需要保留一位系统管理员',
+  USE_SELF_PASSWORD_CHANGE: '修改本人密码请使用左下角“修改密码”',
+  SITE_PATH_LOCKED: '后台路径已由服务端环境变量锁定，无法在线修改',
   CSRF_INVALID: '登录状态已变化，请刷新页面后重试',
   UNAUTHENTICATED: '登录已过期，请重新登录',
 };
@@ -76,12 +80,13 @@ function useMembers() {
 type Panel = { readonly mode: 'create' } | { readonly mode: 'edit'; readonly member: MemberView } | null;
 
 export function MembersPage() {
-  const { me } = useAuth();
+  const { me, refresh } = useAuth();
   const manage = can(me, 'boss.members.manage');
   const members = useMembers();
   const [departments, setDepartments] = useState<DepartmentView[]>([]);
   const [visibility, setVisibility] = useState<VisibilityRow[]>([]);
   const [panel, setPanel] = useState<Panel>(null);
+  const [knownHumans, setKnownHumans] = useState<Record<string, { id: string; name: string }>>({});
 
   const loadDepartments = useCallback(async () => setDepartments(await api<DepartmentView[]>('/api/departments')), []);
   useEffect(() => {
@@ -89,8 +94,28 @@ export function MembersPage() {
     void api<VisibilityRow[]>('/api/roles').then(setVisibility, () => {});
   }, [loadDepartments]);
 
+  useEffect(() => {
+    setKnownHumans(previous => {
+      const next = { ...previous };
+      let changed = false;
+      for (const member of members.page.items) {
+        if (member.kind !== 'human') continue;
+        if (member.status === 'active') {
+          if (next[member.id]?.name !== member.name) {
+            next[member.id] = { id: member.id, name: member.name };
+            changed = true;
+          }
+        } else if (member.id in next) {
+          delete next[member.id];
+          changed = true;
+        }
+      }
+      return changed ? next : previous;
+    });
+  }, [members.page.items]);
+
   const showAccount = members.page.items.some(member => member.account !== null);
-  const humans = members.page.items.filter(member => member.kind === 'human' && member.status === 'active');
+  const humans = Object.values(knownHumans);
 
   return (
     <>
@@ -108,11 +133,20 @@ export function MembersPage() {
           <MemberForm
             key={panel.mode === 'edit' ? panel.member.id : 'create'}
             panel={panel}
+            currentMemberId={me.member.id}
             departments={departments}
             owners={humans}
             onClose={() => setPanel(null)}
+            onChanged={async () => {
+              await members.reload();
+              if (panel.mode === 'edit' && panel.member.id === me.member.id) await refresh();
+            }}
             onSaved={async member => {
-              await Promise.all([members.reload(), loadDepartments()]);
+              await Promise.all([
+                members.reload(),
+                loadDepartments(),
+                ...(member.id === me.member.id ? [refresh()] : []),
+              ]);
               setPanel(panel.mode === 'edit' ? { mode: 'edit', member } : null);
             }}
           />
@@ -157,6 +191,8 @@ export function MembersPage() {
 
       <Departments departments={departments} manage={manage} onCreated={loadDepartments} />
 
+      {manage && <SitePathPanel />}
+
       <section className="panel">
         <div className="panel-head"><h3>可见范围</h3></div>
         <div className="table-wrap">
@@ -180,14 +216,19 @@ export function MembersPage() {
   );
 }
 
-function MemberForm({ panel, departments, owners, onClose, onSaved }: {
+function MemberForm({ panel, currentMemberId, departments, owners, onClose, onChanged, onSaved }: {
   panel: Exclude<Panel, null>;
+  currentMemberId: string;
   departments: readonly DepartmentView[];
-  owners: readonly MemberView[];
+  owners: readonly { id: string; name: string }[];
   onClose: () => void;
+  onChanged: () => Promise<void>;
   onSaved: (member: MemberView) => Promise<void>;
 }) {
   const editing = panel.mode === 'edit' ? panel.member : null;
+  const ownerOptions = editing?.owner && !owners.some(owner => owner.id === editing.owner!.id)
+    ? [...owners, editing.owner]
+    : owners;
   const [kind, setKind] = useState<'human' | 'agent'>(editing?.kind ?? 'human');
   const [name, setName] = useState(editing?.name ?? '');
   const [email, setEmail] = useState(editing?.email ?? '');
@@ -246,7 +287,7 @@ function MemberForm({ panel, departments, owners, onClose, onSaved }: {
           </label>
           {!editing && (
             <label className="field">邮箱
-              <input className="input" type="email" value={email} onChange={event => setEmail(event.target.value)} />
+              <input className="input" type="text" placeholder="账号或邮箱（如 admin）" value={email} onChange={event => setEmail(event.target.value)} />
               {fieldError('email')}
             </label>
           )}
@@ -260,7 +301,7 @@ function MemberForm({ panel, departments, owners, onClose, onSaved }: {
             <label className="field">负责人
               <select className="input" aria-label="负责人" value={ownerId} onChange={event => setOwnerId(event.target.value)}>
                 <option value="">请选择</option>
-                {owners.filter(owner => owner.id !== editing?.id).map(owner => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
+                {ownerOptions.filter(owner => owner.id !== editing?.id).map(owner => <option key={owner.id} value={owner.id}>{owner.name}</option>)}
               </select>
               {fieldError('ownerMemberId')}
             </label>
@@ -286,17 +327,21 @@ function MemberForm({ panel, departments, owners, onClose, onSaved }: {
           <button className="btn solid" type="submit" disabled={busy}>保存</button>
         </div>
       </form>
-      {editing && <Grants member={editing} departments={departments} />}
-      {editing && editing.kind === 'human' && editing.email && <PasswordReset memberId={editing.id} />}
+      {editing && <Grants member={editing} departments={departments} onChanged={onChanged} />}
+      {editing && editing.kind === 'human' && editing.email && (editing.id === currentMemberId
+        ? <div className="muted" style={{ marginTop: 12 }}>修改本人密码请点击左下角账号菜单中的“修改密码”。</div>
+        : <PasswordReset memberId={editing.id} onChanged={onChanged} />)}
     </div>
   );
 }
 
-function Grants({ member, departments }: { member: MemberView; departments: readonly DepartmentView[] }) {
+function Grants({ member, departments, onChanged }: { member: MemberView; departments: readonly DepartmentView[]; onChanged: () => Promise<void> }) {
   const [grants, setGrants] = useState<GrantView[]>([]);
   const [role, setRole] = useState('');
   const [departmentId, setDepartmentId] = useState('');
   const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const acting = useRef(false);
 
   const load = useCallback(async () => setGrants(await api<GrantView[]>(`/api/members/${member.id}/grants`)), [member.id]);
   useEffect(() => {
@@ -304,13 +349,19 @@ function Grants({ member, departments }: { member: MemberView; departments: read
   }, [load]);
 
   async function run(work: () => Promise<unknown>) {
+    if (acting.current) return;
+    acting.current = true;
+    setBusy(true);
     setMessage(null);
     try {
       await work();
-      await load();
+      await Promise.all([load(), onChanged()]);
     } catch (failure) {
       const problem = explain(failure);
       setMessage(problem.message ?? Object.values(problem.fields)[0] ?? null);
+    } finally {
+      acting.current = false;
+      setBusy(false);
     }
   }
 
@@ -324,7 +375,7 @@ function Grants({ member, departments }: { member: MemberView; departments: read
         {grants.map(grant => (
           <div className="grant-row" key={grant.id}>
             <span>{ROLE_LABEL[grant.role]} · {grant.department?.name ?? '全组织'}</span>
-            <button className="btn sm" type="button" onClick={() => void run(() => api(`/api/grants/${grant.id}`, { method: 'DELETE' }))}>撤销</button>
+            <button className="btn sm" type="button" disabled={busy} onClick={() => void run(() => api(`/api/grants/${grant.id}`, { method: 'DELETE' }))}>撤销</button>
           </div>
         ))}
       </div>
@@ -337,7 +388,7 @@ function Grants({ member, departments }: { member: MemberView; departments: read
         });
       }}>
         <label className="field">角色
-          <select className="input" aria-label="角色" value={role} onChange={event => setRole(event.target.value)}>
+          <select className="input" aria-label="角色" value={role} disabled={busy} onChange={event => setRole(event.target.value)}>
             <option value="">请选择</option>
             <option value="department_lead">部门负责人</option>
             <option value="boss">老板</option>
@@ -346,14 +397,14 @@ function Grants({ member, departments }: { member: MemberView; departments: read
         </label>
         {role === 'department_lead' && (
           <label className="field">负责部门
-            <select className="input" aria-label="负责部门" value={departmentId} onChange={event => setDepartmentId(event.target.value)}>
+            <select className="input" aria-label="负责部门" value={departmentId} disabled={busy} onChange={event => setDepartmentId(event.target.value)}>
               <option value="">请选择</option>
               {departments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
             </select>
           </label>
         )}
         <div className="field" style={{ alignSelf: 'end' }}>
-          <button className="btn" type="submit" disabled={!ready}>授予</button>
+          <button className="btn" type="submit" disabled={!ready || busy}>授予</button>
         </div>
       </form>
       {message && <div className="form-error" role="alert">{message}</div>}
@@ -361,19 +412,28 @@ function Grants({ member, departments }: { member: MemberView; departments: read
   );
 }
 
-function PasswordReset({ memberId }: { memberId: string }) {
+function PasswordReset({ memberId, onChanged }: { memberId: string; onChanged: () => Promise<void> }) {
   const [password, setPassword] = useState('');
   const [result, setResult] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const acting = useRef(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (acting.current) return;
+    acting.current = true;
+    setBusy(true);
     try {
       await api(`/api/members/${memberId}/password`, { method: 'PUT', body: { password } });
       setPassword('');
       setResult('密码已重置，该成员需要重新登录');
+      await onChanged();
     } catch (failure) {
       const problem = explain(failure);
       setResult(problem.fields.password ? '密码至少 10 位' : problem.message);
+    } finally {
+      acting.current = false;
+      setBusy(false);
     }
   }
 
@@ -381,10 +441,10 @@ function PasswordReset({ memberId }: { memberId: string }) {
     <form className="form-grid" onSubmit={submit}>
       <div className="sub-title" style={{ gridColumn: '1 / -1', marginBottom: 0 }}>重置密码</div>
       <label className="field">新密码
-        <input className="input" type="password" autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)} />
+        <input className="input" type="password" autoComplete="new-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} />
       </label>
       <div className="field" style={{ alignSelf: 'end' }}>
-        <button className="btn" type="submit" disabled={password.length === 0}>重置密码</button>
+        <button className="btn" type="submit" disabled={busy || password.length === 0}>重置密码</button>
       </div>
       {result && <div className="muted" role="status" style={{ gridColumn: '1 / -1' }}>{result}</div>}
     </form>
@@ -394,9 +454,14 @@ function PasswordReset({ memberId }: { memberId: string }) {
 function Departments({ departments, manage, onCreated }: { departments: readonly DepartmentView[]; manage: boolean; onCreated: () => Promise<void> }) {
   const [name, setName] = useState('');
   const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const acting = useRef(false);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (acting.current) return;
+    acting.current = true;
+    setBusy(true);
     try {
       await api('/api/departments', { method: 'POST', body: { name } });
       setName('');
@@ -404,6 +469,9 @@ function Departments({ departments, manage, onCreated }: { departments: readonly
       await onCreated();
     } catch (failure) {
       setMessage(explain(failure).message ?? '部门名称不正确');
+    } finally {
+      acting.current = false;
+      setBusy(false);
     }
   }
 
@@ -413,8 +481,8 @@ function Departments({ departments, manage, onCreated }: { departments: readonly
         <h3>部门<span className="count">{departments.length}</span></h3>
         {manage && (
           <form className="row-actions" onSubmit={submit}>
-            <input className="input search" aria-label="新部门名称" placeholder="新部门名称" value={name} onChange={event => setName(event.target.value)} />
-            <button className="btn" type="submit" disabled={!name.trim()}>添加部门</button>
+            <input className="input search" aria-label="新部门名称" placeholder="新部门名称" value={name} disabled={busy} onChange={event => setName(event.target.value)} />
+            <button className="btn" type="submit" disabled={busy || !name.trim()}>添加部门</button>
           </form>
         )}
       </div>
@@ -425,6 +493,77 @@ function Departments({ departments, manage, onCreated }: { departments: readonly
         </div>
         {message && <div className="form-error" role="alert">{message}</div>}
       </div>
+    </section>
+  );
+}
+
+function SitePathPanel() {
+  const [settings, setSettings] = useState<SiteSettingsView | null>(null);
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
+  const acting = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    void api<SiteSettingsView>('/api/site').then(result => {
+      if (!active) return;
+      setSettings(result);
+      setValue(result.adminPath);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  if (!settings) return null;
+  const parsed = adminPathSchema.safeParse(value);
+  const unchanged = parsed.success && parsed.data === settings.adminPath;
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (acting.current || !parsed.success || settings?.locked) return;
+    acting.current = true;
+    setBusy(true);
+    setError(null);
+    setSavedPath(null);
+    try {
+      const updated = await api<SiteSettingsView>('/api/site/admin-path', { method: 'PUT', body: { adminPath: parsed.data } });
+      setSettings(updated);
+      setValue(updated.adminPath);
+      setSavedPath(updated.adminPath);
+    } catch (failure) {
+      setError(explain(failure).message ?? '路径格式不正确，仅支持小写字母、数字、-、_，且不可使用系统保留前缀');
+    } finally {
+      acting.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h3>管理后台路径</h3>
+        {settings.locked ? <span className="bd amber">环境变量锁定</span> : <span className="bd green">可配置</span>}
+      </div>
+      <form className="panel-body" onSubmit={submit} noValidate>
+        <div className="form-grid">
+          <label className="field">管理后台路径
+            <input className="input num" aria-label="管理后台路径" value={value} disabled={busy || settings.locked} placeholder="/ 或 /ops-console" onChange={event => setValue(event.target.value)} />
+            <span>默认 /；设为非根路径后，访问 / 将返回 404 隐藏登录入口，OIDC 与飞书卡片链接自动同步更新</span>
+          </label>
+          <div className="field" style={{ alignSelf: 'end' }}>
+            <button className="btn solid" type="submit" disabled={busy || settings.locked || !parsed.success || unchanged}>更新路径</button>
+          </div>
+        </div>
+        {!parsed.success && value.trim() !== '' && <div className="field-error">路径必须以 / 开头，仅含小写字母、数字、-、_，最多 3 级且不能使用 api/v1/hooks/assets 等保留前缀</div>}
+        {error && <div className="form-error" role="alert">{error}</div>}
+        {savedPath && (
+          <div className="info" role="status">
+            后台路径已更新为 {savedPath}，请使用新地址访问：
+            {' '}<a className="link" href={adminHref(savedPath, '/members')}>{window.location.origin}{adminHref(savedPath, '/members')}</a>
+          </div>
+        )}
+      </form>
     </section>
   );
 }

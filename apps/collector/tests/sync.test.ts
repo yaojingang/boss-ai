@@ -2,6 +2,7 @@ import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyToolCounts } from '../../../packages/contracts/src/collector.js';
 import { Collector } from '../src/collector.js';
 import { FileTokenStore } from '../src/token-store.js';
 
@@ -308,7 +309,7 @@ describe('dry run and status', () => {
   it('previews without sending anything', async () => {
     const server = fakeServer();
     const preview = await collector(server.fetchMock as unknown as typeof fetch).scan();
-    expect(preview.summary).toEqual({ sessions: 1, usageRows: 1, tokens: { claude_code: 0, codex: 1000 } });
+    expect(preview.summary).toEqual({ sessions: 1, usageRows: 1, tokens: { ...emptyToolCounts(), codex: 1000 } });
     expect(preview.samples[0]).toEqual({ tool: 'codex', project: 'boss-ai', promptSummary: '做 W2' });
     expect(server.requests).toEqual([]);
   });
@@ -379,5 +380,63 @@ describe('project allowlist in preview and sync', () => {
     writeCodex('new', 'new', 50);
     expect((await subject.sync()).sessions).toBe(0);
     expect((await subject.scan()).summary.sessions).toBe(0);
+  });
+
+  it('sends periodic keepalive heartbeat with discovered project names and applies remote policy updates immediately', async () => {
+    const workA = join(source, 'work-alpha');
+    const workB = join(source, 'work-beta');
+    mkdirSync(workA, { recursive: true });
+    mkdirSync(workB, { recursive: true });
+    writeCodex('a1', 'a1', 120, workA);
+    writeCodex('b1', 'b1', 150, workB);
+    // 给 b2 写入含排除词的用户消息
+    const b2File = join(source, '.codex/sessions/2026/11/09/b2.jsonl');
+    writeFileSync(b2File, [
+      { type: 'session_meta', timestamp: '2026-11-09T10:00:00Z', payload: { id: 'b2', cwd: workB } },
+      { type: 'response_item', timestamp: '2026-11-09T10:01:00Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '帮我修改一下私人简历' }] } },
+      { type: 'event_msg', timestamp: '2026-11-09T10:02:00Z', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 90 }, last_token_usage: { total_tokens: 90, input_tokens: 90 } } } },
+    ].map(row => JSON.stringify(row)).join('\n'));
+
+    let remotePolicy: Record<string, unknown> = { version: 0, mode: 'selected', enabledProjectKeys: [], excludeKeywords: [], mixedProjectRules: [], globalIncludeKeywords: [] };
+    const statusBodies: Record<string, unknown>[] = [];
+    const server = fakeServer(request => {
+      if (request.path === '/v1/devices/status') {
+        statusBodies.push(request.body as Record<string, unknown>);
+        return { status: 200, body: { uploadPrompts: true, devicePolicy: remotePolicy } };
+      }
+      return undefined;
+    });
+    const subject = collector(server.fetchMock as unknown as typeof fetch);
+    await subject.pair({ code: 'AAAA-BBBB', server: 'http://127.0.0.1:18600', name: 'x' });
+    subject.clearProjects();
+    // 即使空清单无会话上传，首次同步也会发送保活心跳并上报脱敏后的候选项目清单（绝不含绝对路径）
+    const first = await subject.sync({ syncIntervalMinutes: 15 });
+    expect(first).toMatchObject({ sessions: 0, heartbeatSent: true });
+    expect(statusBodies.length).toBeGreaterThanOrEqual(1);
+    const discovered = statusBodies[0]!.discoveredProjects as { projectKey: string; displayName: string }[];
+    expect(discovered.map(item => item.displayName)).toEqual(expect.arrayContaining(['work-alpha', 'work-beta']));
+    expect(JSON.stringify(statusBodies[0])).not.toContain(workA);
+    expect(JSON.stringify(statusBodies[0])).not.toContain(workB);
+
+    // 网页端勾选 work-beta 并配置排除词 "私人简历"
+    const betaKey = discovered.find(item => item.displayName === 'work-beta')!.projectKey;
+    remotePolicy = { version: 1, mode: 'selected', enabledProjectKeys: [betaKey], excludeKeywords: ['私人简历'], mixedProjectRules: [], globalIncludeKeywords: [] };
+    const second = await subject.sync({ forceHeartbeat: true });
+    // 仅上传 b1，b2 被本机排除词拦截，work-alpha 未勾选不上传
+    expect(second).toMatchObject({ sessions: 1, policyVersion: 1 });
+    const uploadedIds = server.requests.filter(r => r.path === '/v1/sessions')
+      .flatMap(r => ((r.body as { sessions: { externalId: string }[] }).sessions).map(s => s.externalId));
+    expect(uploadedIds).toEqual(['b1']);
+    expect((await subject.scan()).filterStats).toMatchObject({ skippedByExcludeKeyword: 1 });
+
+    // 回归：即使新勾选的策略没有新会话上传，也会立即回传 policySyncedVersion=2，且重配新设备会重置 policy.json 版本为 0
+    remotePolicy = { version: 2, mode: 'selected', enabledProjectKeys: [], excludeKeywords: ['私人简历'], mixedProjectRules: [], globalIncludeKeywords: [] };
+    statusBodies.length = 0;
+    const third = await subject.sync({ forceHeartbeat: true });
+    expect(third).toMatchObject({ sessions: 0, policyVersion: 2 });
+    expect(statusBodies.at(-1)).toMatchObject({ policySyncedVersion: 2 });
+
+    await subject.pair({ code: 'CCCC-DDDD', server: 'http://127.0.0.1:18600', name: 're-paired' });
+    expect(subject.policyState().version).toBe(0);
   });
 });

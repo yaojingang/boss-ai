@@ -96,10 +96,10 @@ describe('team overview', () => {
     expect(result.attention).toEqual([{ kind: 'collector', memberId: ids.sales, name: '销售员工', hours: 48, lastSyncAt: '2026-11-07T08:00:00.000Z' }]);
   });
 
-  it('seeds the four default push rules for every new organisation', async () => {
+  it('seeds the default push rules for every new organisation', async () => {
     const { rows } = await database.owner.query<{ kind: string; enabled: boolean }>('SELECT kind, enabled FROM boss.push_rules WHERE org_id = $1 ORDER BY kind', [orgId]);
     expect(rows).toEqual([
-      { kind: 'budget_alert', enabled: true }, { kind: 'member_digest', enabled: true }, { kind: 'team_digest', enabled: true }, { kind: 'weekly_review', enabled: false },
+      { kind: 'budget_alert', enabled: true }, { kind: 'collector_offline', enabled: false }, { kind: 'member_digest', enabled: true }, { kind: 'team_digest', enabled: true }, { kind: 'weekly_review', enabled: false },
     ]);
   });
 

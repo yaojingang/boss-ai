@@ -15,6 +15,15 @@ async function install(page) {
     push: { memberDigest: { time: '23:30', enabled: true }, teamDigest: { time: '09:00', enabled: true }, delivery: 'not_connected' },
     tasks: state.digest ? [task('t1', '采集自动核查与失败补采', { score: state.generations > 1 ? 91 : 82 }), task('t2', '品牌词分开清洗', { score: null, grade: null, reason: null, type: null })] : [],
     hiddenPrivate: 0, usage: { ...usage, sessions: usage.sessions + state.syncs }, canEdit: true, canReview: false,
+    monthSummary: {
+      month: '2026-11', from: '2026-11-01', to: '2026-11-09',
+      doneCount: state.digest ? 12 : 10, doneScored: state.digest ? 11 : 10,
+      doneScoreSum: state.digest ? (state.generations > 1 ? 910 : 890) : 780,
+      avgScore10: state.digest ? (state.generations > 1 ? 8.3 : 8.1) : 7.8,
+      doneA: 8, activeDays: 6, privateCount: 0, excludedAdminCount: 0,
+      byProject: [{ project: 'explore-the-geo-system', doneCount: 10, doneScored: 10, doneScoreSum: 820 }],
+      byType: [{ type: '产品能力', doneCount: 10, doneScored: 10, doneScoreSum: 820 }],
+    },
   });
   await page.route('**/api/collector/sync', route => {
     if (route.request().headers()['x-csrf-token'] !== 'csrf-test-token') return json(route, 403, { error: 'CSRF_INVALID' });
@@ -42,6 +51,13 @@ async function install(page) {
     }
     return json(route, 200, view());
   });
+  await page.route('**/api/tasks/*/sessions', route => json(route, 200, {
+    taskId: 't1',
+    promptVisible: true,
+    items: [
+      { id: 's1', tool: 'codex', externalId: 'ext-1', parentExternalId: null, project: 'explore-the-geo-system', turns: 8, startedAt: '2026-11-09T09:15:00Z', endedAt: '2026-11-09T10:05:00Z', tokens: 3.4e8, cost: 60_000, taskSummary: '补全了超时重试和失败明细落库', promptSummary: '请排查采集失败补偿任务漏采原因', taskStatus: 'done', nextSteps: ['上线后观察 24 小时重试日志'] },
+    ],
+  }));
   await page.route('**/api/tasks?**', route => json(route, 200, {
     range: { from: '2026-11-03', to: '2026-11-09' }, byGrade: { A: 1, B: 0, C: 0, D: 0, pending: 1 }, tokensByGrade: { A: 3.4e8, B: 0, C: 0, D: 0, pending: 3.4e8 },
     items: [task('t1', '采集自动核查与失败补采'), task('t2', '品牌词分开清洗', { score: null, grade: null })],
@@ -92,7 +108,8 @@ test(`collects logs and refreshes digest tasks, scores and ToDo at ${width}px`, 
   expect(state.generations).toBe(2);
   expect(state.syncs).toBe(2);
   await expect(page.locator('.metric', { hasText: '会话' }).locator('strong')).toHaveText('164');
-  await expect(page.locator('.metric', { hasText: '平均价值分' }).locator('strong')).toHaveText('91');
+  await expect(page.locator('.metric', { hasText: '今日任务总分' }).locator('strong')).toHaveText('9.1分');
+  await expect(page.locator('.metric', { hasText: '今日任务总分' })).toContainText('均分 9.1 / 10');
   await expect(page.getByRole('button', { name: '重新生成' })).toBeEnabled();
   expect(requests).toEqual(['POST /api/collector/sync', 'GET /api/digests', 'POST /api/digests/generate', 'POST /api/collector/sync', 'GET /api/digests', 'POST /api/digests/generate']);
   await page.screenshot({ path: test.info().outputPath('digest-refresh-desktop.png'), fullPage: true });
@@ -105,6 +122,16 @@ test('generates, edits and confirms the daily digest', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /Acme 管理员 · 11\/09/ })).toBeVisible();
   await page.getByRole('button', { name: '生成日报' }).click();
   await expect(page.getByText('今天主线在猎看 GEO 的采集链路。')).toBeVisible();
+  await expect(page.getByLabel('本月任务总分累计')).toContainText('89');
+  await expect(page.locator('.task-log-item', { hasText: '品牌词分开清洗' })).toContainText('待评估');
+
+  // 展开 AI 对话详情并切换分组视角与表格台账
+  await page.getByRole('button', { name: '对话详情：采集自动核查与失败补采' }).click();
+  await expect(page.getByText('补全了超时重试和失败明细落库')).toBeVisible();
+  await expect(page.getByText('首条指令：请排查采集失败补偿任务漏采原因')).toBeVisible();
+  await page.getByRole('button', { name: '按类型清单' }).click();
+  await expect(page.locator('.task-log-group-head', { hasText: '产品能力' })).toBeVisible();
+  await page.getByRole('button', { name: '表格台账' }).click();
   await expect(page.getByRole('row', { name: /品牌词分开清洗/ })).toContainText('待评估');
 
   await page.getByRole('button', { name: '编辑' }).click();
@@ -135,4 +162,54 @@ test('keeps the digest page within a 375px viewport', async ({ page }) => {
   await expect(page.getByText('今天主线在猎看 GEO 的采集链路。')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: test.info().outputPath('digest-refresh-mobile.png'), fullPage: true });
+});
+
+test('shows a centered widescreen sync progress modal and supports closing into background async sync', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  const state = await install(page);
+  await page.goto('/digest');
+  await expect(page.getByText('尚未生成日报')).toBeVisible();
+
+  let releaseSync;
+  let releaseGeneration;
+  const syncGate = new Promise(resolve => { releaseSync = resolve; });
+  state.generationGate = new Promise(resolve => { releaseGeneration = resolve; });
+  await page.route('**/api/collector/sync', async route => {
+    state.syncs += 1;
+    await syncGate;
+    return json(route, 200, { sessions: 4, usageRows: 18, rejected: 0 });
+  });
+
+  await page.getByRole('button', { name: '刷新数据' }).click();
+  const dialog = page.getByRole('dialog', { name: '数据实时同步进度' });
+  await expect(dialog).toBeVisible();
+
+  // 校验宽屏且近似居中定位
+  const box = await dialog.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box.width).toBeGreaterThanOrEqual(680);
+  expect(Math.abs((box.x + box.width / 2) - 720)).toBeLessThan(80);
+  expect(Math.abs((box.y + box.height / 2) - 480)).toBeLessThan(120);
+
+  await expect(dialog.getByText('正在采集并上传本机 AI 日志')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('digest-sync-modal-collecting.png') });
+
+  // 采集完成后进入任务与日报更新阶段，展示真实采集统计
+  releaseSync();
+  await expect(dialog.getByText('正在识别任务价值并更新日报')).toBeVisible();
+  await expect(dialog.getByText(/4 个会话/)).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('digest-sync-modal-generating.png') });
+
+  // 点击后台同步关闭弹窗，任务继续在后台异步运行并出现可重新展开的进度横幅
+  await dialog.getByRole('button', { name: '后台同步' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('button', { name: '展开进度' })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('digest-sync-background-banner.png') });
+
+  // 后台异步完成后自动刷新页面数据且不重新打扰弹出窗口
+  releaseGeneration();
+  await expect(page.getByRole('status')).toHaveText('数据已刷新');
+  await expect(page.getByText('今天主线在猎看 GEO 的采集链路。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '展开进度' })).toBeHidden();
+  await expect(dialog).toBeHidden();
 });

@@ -223,15 +223,24 @@ describe('departments and grants', () => {
 });
 
 describe('profile', () => {
-  it('describes the signed-in member', async () => {
+  it('describes the signed-in member including managed departments', async () => {
     const profile = await service.profile(await actor(leadId));
     expect(profile).toMatchObject({
       member: { id: leadId, name: '研发负责人' },
       department: { id: research, name: '研发部' },
+      managedDepartments: [{ id: research, name: '研发部' }],
       org: { id: orgId, name: '甲组织', timezone: 'Asia/Shanghai' },
       roles: ['employee', 'department_lead'],
     });
     expect(profile.permissions).toContain('boss.team.view');
     expect(profile.permissions).not.toContain('boss.members.manage');
+
+    const staffProfile = await service.profile(await actor(staffId));
+    expect(staffProfile).toMatchObject({
+      member: { id: staffId, name: '研发员工' },
+      department: { id: research, name: '研发部' },
+      managedDepartments: [],
+      roles: ['employee'],
+    });
   });
 });

@@ -1,10 +1,11 @@
 import { useEffect,useRef,useState } from 'react';
 import type { LiekanStatus,LiekanReconciliation } from '../../../packages/contracts/src/liekan.js';
-import { api } from './api.js';
+import { api, ApiError } from './api.js';
+const DISABLED_LIEKAN: LiekanStatus = { enabled: false, gateway: false, oidc: false, outputs: [] };
 export function LiekanIntegration(){
   const [status,setStatus]=useState<LiekanStatus|null>(null),[error,setError]=useState(''),[open,setOpen]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
   const [date,setDate]=useState(new Date().toISOString().slice(0,10)),[result,setResult]=useState<LiekanReconciliation|null>(null);const acting=useRef(false);
-  const load=async()=>{const value=await api<LiekanStatus>('/api/integrations/liekan');setStatus(value);if(value.lastPull)setDate(value.lastPull.date);return value;};
+  const load=async()=>{try{const value=await api<LiekanStatus>('/api/integrations/liekan');setStatus(value);if(value.lastPull)setDate(value.lastPull.date);return value;}catch(failure){if(failure instanceof ApiError&&failure.status===404){setStatus(DISABLED_LIEKAN);return DISABLED_LIEKAN;}throw failure;}};
   useEffect(()=>{void load().catch(()=>setError('猎看集成状态加载失败'));},[]);
   const act=async(work:()=>Promise<unknown>)=>{if(acting.current)return;acting.current=true;setBusy(true);setError('');try{await work();}catch{setError('猎看接入请求失败，请检查服务端配置后重试');}finally{acting.current=false;setBusy(false);}};
   const reconcile=async(value=date,cursor?:string)=>{const next=await api<LiekanReconciliation>('/api/integrations/liekan/reconciliation?date='+value+(cursor?'&cursor='+encodeURIComponent(cursor):''));setResult(previous=>cursor&&previous?{...next,items:[...previous.items,...next.items]}:next);};

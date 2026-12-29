@@ -19,8 +19,10 @@ test('configures and reloads the value model in the prototype panels', async ({ 
     return json(route, 201, active);
   });
   await page.goto('/model');
-  await expect(page.getByRole('heading', { level: 1, name: '价值模型' })).toBeVisible();
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['评估维度', '等级', '重点项目']);
+  await expect(page).toHaveURL(/\/workbenches\?tab=model$/);
+  await expect(page.getByRole('heading', { level: 1, name: 'AI工作台' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: '价值模型' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['评估维度', '等级（满分 10 分）', '重点项目']);
   expect(await page.locator('.grid-73').evaluate(element => getComputedStyle(element).gap)).toBe('16px');
   expect(await page.locator('.panel-head .bd').evaluate(element => getComputedStyle(element).color)).toBe('rgb(15, 98, 254)');
   await page.getByRole('button', { name: '编辑模型' }).click();

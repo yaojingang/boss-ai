@@ -72,7 +72,7 @@ it('uses real Edge to submit a range, view progress and open immutable review hi
     mkdirSync('.local/followup',{recursive:true});await page.screenshot({path:'.local/followup/edge-reassessment.png',fullPage:true});
     expect((await admin.request('PUT',`/api/tasks/${task}/review`,{score:95,reason:'Verified delivery'})).status).toBe(204);
     await page.goto(url+'/tasks');await page.getByRole('button',{name:'复核记录：Public task'}).click();
-    await browserExpect(page.getByText('90 → 95')).toBeVisible();await browserExpect(page.getByText('Verified delivery',{exact:true}).last()).toBeVisible();
+    await browserExpect(page.getByText('9 分 → 9.5 分')).toBeVisible();await browserExpect(page.getByText('Verified delivery',{exact:true}).last()).toBeVisible();
     await page.screenshot({path:'.local/followup/edge-history.png',fullPage:true});
     const mobile=await browser.newPage({viewport:{width:375,height:900}});await mobile.context().addCookies(await page.context().cookies());
     await mobile.goto(url+'/model');await mobile.getByRole('button',{name:'按日期重评'}).click();await browserExpect(mobile.getByLabel('重评开始日期')).toBeVisible();

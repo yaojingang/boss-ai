@@ -1,20 +1,28 @@
 import type { PoolClient } from 'pg';
 import { reachFor, type Actor } from '../../authz/src/index.js';
+import { emptyUsageToolCounts } from '../../contracts/src/collector.js';
 import { safeCostNumber, SAMPLE_PRICE, splitCost, type CostParts, type PricePresentation, type TokenCounts } from '../../contracts/src/pricing.js';
 import { pricePresentation } from '../../pricing/src/context.js';
 import { gradeOf, type Grade, type GradeBands } from '../../contracts/src/tasks.js';
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
 import { fail } from '../../iam/src/errors.js';
-import { dayRange, isUuid } from '../../ingest/src/scope.js';
+import { dayRange, isUuid, monthRange } from '../../ingest/src/scope.js';
 import { taskStatistics } from '../../work/src/task-statistics.js';
 import type { DashboardTaskStatistics } from '../../contracts/src/dashboard-tasks.js';
+import type { DashboardOkrSummary } from '../../contracts/src/dashboard-okr.js';
+import { computeDashboardOkr } from './dashboard-okr.js';
 
 export type Range = 7 | 14 | 30;
 
 export interface DashboardQuery {
-  readonly days: Range;
+  readonly days?: Range | undefined;
+  readonly month?: string | undefined;
   /** 不传时为可见范围内的全部在职成员。 */
   readonly memberIds?: readonly string[] | undefined;
+}
+
+export interface DashboardOkrQuery extends DashboardQuery {
+  readonly period?: string | undefined;
 }
 
 export interface TokenRow extends TokenCounts {
@@ -27,6 +35,7 @@ export interface DayRow extends TokenRow {
   readonly date: string;
   readonly codex: number;
   readonly claudeCode: number; readonly api: number;
+  readonly tools: Readonly<Record<string, number>>;
   readonly sessions: number;
 }
 
@@ -39,15 +48,22 @@ export interface MemberSummary {
   readonly totals: TokenRow;
   /** 与 range.dates 对齐的每日 Token。 */
   readonly daily: readonly number[];
-  readonly tools: { readonly codex: number; readonly claude_code: number; readonly api: number };
+  readonly tools: Readonly<Record<string, number>>;
   readonly topModel: string | null;
-  readonly today: TokenRow & { readonly sessions: number; readonly codex: number; readonly claudeCode: number; readonly api: number };
+  readonly today: TokenRow & { readonly sessions: number; readonly codex: number; readonly claudeCode: number; readonly api: number; readonly tools: Readonly<Record<string, number>> };
   /** 区间最后一天（今天）的日报状态。 */
   readonly digest: 'draft' | 'confirmed' | null;
 }
 
 export interface DashboardSummary {
-  readonly range: { readonly from: string; readonly to: string; readonly dates: readonly string[] };
+  readonly range: {
+    readonly from: string;
+    readonly to: string;
+    readonly dates: readonly string[];
+    readonly effectiveDays: number;
+    readonly month?: string | undefined;
+    readonly isCurrentMonth?: boolean | undefined;
+  };
   readonly timezone: string;
   readonly price: PricePresentation;
   readonly todayPrice: PricePresentation;
@@ -64,8 +80,10 @@ export interface DashboardTask {
   readonly memberId: string;
   readonly date: string;
   readonly title: string;
+  readonly project: string;
   readonly type: string | null;
   readonly status: 'done' | 'doing';
+  readonly private: boolean;
   readonly tokens: number;
   readonly cost: number;
   readonly score: number | null;
@@ -78,6 +96,7 @@ export interface HourRow extends TokenCounts {
   readonly total: number;
   readonly codex: number;
   readonly claudeCode: number; readonly api: number;
+  readonly tools: Readonly<Record<string, number>>;
   readonly sessions: number;
 }
 
@@ -107,9 +126,19 @@ function addTo(target: Aggregate, row: { input: string; output: string; cache_re
 export class DashboardService {
   constructor(private readonly pool: ConnectionPool, private readonly now: () => Date = () => new Date()) {}
 
+  private resolveRange(timezone: string, query: Pick<DashboardQuery, 'days' | 'month'>) {
+    if (query.month) {
+      const m = monthRange(this.now(), timezone, query.month);
+      return { from: m.from, to: m.to, dates: m.dates, effectiveDays: m.effectiveDays, month: m.month, isCurrentMonth: m.isCurrentMonth };
+    }
+    const days = query.days ?? 7;
+    const d = dayRange(this.now(), timezone, days);
+    return { from: d.from, to: d.to, dates: d.dates, effectiveDays: d.dates.length };
+  }
+
   async summary(actor: Actor, query: DashboardQuery): Promise<DashboardSummary> {
     return this.read(actor, query.memberIds, async (client, scoped) => {
-      const range = dayRange(this.now(), scoped.timezone, query.days);
+      const range = this.resolveRange(scoped.timezone, query);
       const ids = scoped.members.map(member => member.id);
       const rows = (await client.query<{ member_id: string; day: string; tool: string; model: string; input: string; output: string; cache_read: string; cache_write: string;cost:string;cost_parts:(string|null)[]|null;price_sample:boolean;price_item_id:string|null }>(
         `SELECT member_id, to_char(local_date, 'YYYY-MM-DD') AS day, tool, model,
@@ -131,12 +160,12 @@ export class DashboardService {
             AND bucket_start >= ($2::date::timestamp AT TIME ZONE $4) AND bucket_start < (($3::date + 1)::timestamp AT TIME ZONE $4)`, [ids, ...window])).rows[0]!.sessions;
 
       const dayIndex = new Map(range.dates.map((date, index) => [date, index]));
-      const days = range.dates.map(() => ({ ...zero(), codex: 0, claudeCode: 0, api: 0 }));
+      const days = range.dates.map(() => ({ ...zero(), codex: 0, claudeCode: 0, api: 0, tools: emptyUsageToolCounts() }));
       const totals = zero();
       const models = new Map<string, number>();
       const perMember = new Map(ids.map(id => [id, {
-        totals: zero(), daily: range.dates.map(() => 0), tools: { codex: 0, claude_code: 0, api: 0 }, models: new Map<string, number>(),
-        today: { ...zero(), codex: 0, claudeCode: 0, api: 0 },
+        totals: zero(), daily: range.dates.map(() => 0), tools: emptyUsageToolCounts(), models: new Map<string, number>(),
+        today: { ...zero(), codex: 0, claudeCode: 0, api: 0, tools: emptyUsageToolCounts() },
       }]));
       for (const row of rows) {
         const index = dayIndex.get(row.day);
@@ -146,18 +175,19 @@ export class DashboardService {
         addTo(totals, row);
         addTo(member.totals, row);
         member.daily[index]! += sum;
-        const toolKey = row.tool === 'api' ? 'api' : row.tool === 'codex' ? 'codex' : 'claude_code';
-        member.tools[toolKey] += sum;
-        if (toolKey === 'codex') days[index]!.codex += sum;
-        else if(toolKey==='api') days[index]!.api += sum;
-        else days[index]!.claudeCode += sum;
+        member.tools[row.tool] = (member.tools[row.tool] ?? 0) + sum;
+        days[index]!.tools[row.tool] = (days[index]!.tools[row.tool] ?? 0) + sum;
+        if (row.tool === 'codex') days[index]!.codex += sum;
+        else if (row.tool === 'claude_code') days[index]!.claudeCode += sum;
+        else if (row.tool === 'api') days[index]!.api += sum;
         models.set(row.model, (models.get(row.model) ?? 0) + sum);
         member.models.set(row.model, (member.models.get(row.model) ?? 0) + sum);
         if (row.day === range.to) {
           addTo(member.today, row);
-          if (toolKey === 'codex') member.today.codex += sum;
-          else if(toolKey==='api') member.today.api += sum;
-          else member.today.claudeCode += sum;
+          member.today.tools[row.tool] = (member.today.tools[row.tool] ?? 0) + sum;
+          if (row.tool === 'codex') member.today.codex += sum;
+          else if (row.tool === 'claude_code') member.today.claudeCode += sum;
+          else if (row.tool === 'api') member.today.api += sum;
         }
       }
       const asOf = (await client.query<{ at: Date | null }>('SELECT max(received_at) AS at FROM boss.usage_records WHERE member_id = ANY($1::uuid[])', [ids])).rows[0]!.at;
@@ -173,7 +203,7 @@ export class DashboardService {
         price: await pricePresentation(client,rows),
         todayPrice: await pricePresentation(client,rows.filter(row=>row.day===range.to)),
         totals: { ...withCost(totals), sessions: totalSessions },
-        daily: range.dates.map((date, index) => ({ date, ...withCost(days[index]!), costParts: days[index]!.parts, codex: days[index]!.codex, claudeCode: days[index]!.claudeCode, api: days[index]!.api, sessions: sessionsOf(date, null) })),
+        daily: range.dates.map((date, index) => ({ date, ...withCost(days[index]!), costParts: days[index]!.parts, codex: days[index]!.codex, claudeCode: days[index]!.claudeCode, api: days[index]!.api, tools: days[index]!.tools, sessions: sessionsOf(date, null) })),
         models: top(models).slice(0, 20).map(([model, total]) => ({ model, total })),
         asOf: asOf?.toISOString() ?? null,
         members: scoped.members.map(member => {
@@ -182,7 +212,7 @@ export class DashboardService {
             id: member.id, name: member.name, kind: member.kind, departmentId: member.department_id,
             department: member.department_id ? departments.get(member.department_id) ?? null : null,
             totals: withCost(data.totals), daily: data.daily, tools: data.tools, topModel: top(data.models)[0]?.[0] ?? null,
-            today: { ...withCost(data.today), codex: data.today.codex, claudeCode: data.today.claudeCode, api:data.today.api, sessions: sessionsOf(range.to, member.id) },
+            today: { ...withCost(data.today), codex: data.today.codex, claudeCode: data.today.claudeCode, api:data.today.api, tools: data.today.tools, sessions: sessionsOf(range.to, member.id) },
             digest: digests.get(member.id) ?? null,
           };
         }),
@@ -193,16 +223,16 @@ export class DashboardService {
   /** 任务明细：供看板的价值趋势、等级分布、树状图、类型统计与散点图；他人的私人任务不返回。 */
   async tasks(actor: Actor, query: DashboardQuery): Promise<{ items: DashboardTask[]; statistics: DashboardTaskStatistics }> {
     return this.read(actor, query.memberIds, async (client, scoped) => {
-      const range = dayRange(this.now(), scoped.timezone, query.days);
-      const { rows } = await client.query<{ id: string; member_id: string; date: string; title: string; type: string | null; status: 'done' | 'doing'; tokens: string; cost_minor: string; score: number | null; grade_bands: GradeBands | null }>(
-        `SELECT * FROM (SELECT t.id, t.member_id, to_char(t.local_date, 'YYYY-MM-DD') AS date, t.title, t.type, t.status, t.tokens::text, t.cost_minor::text,
+      const range = this.resolveRange(scoped.timezone, query);
+      const { rows } = await client.query<{ id: string; member_id: string; date: string; title: string; project: string; type: string | null; status: 'done' | 'doing'; private: boolean; tokens: string; cost_minor: string; score: number | null; grade_bands: GradeBands | null }>(
+        `SELECT * FROM (SELECT t.id, t.member_id, to_char(t.local_date, 'YYYY-MM-DD') AS date, t.title, t.project, t.type, t.status, t.private, t.tokens::text, t.cost_minor::text,
                 coalesce(a.reviewed_score, a.score) AS score, a.grade_bands,
                 row_number() OVER(PARTITION BY t.type ORDER BY coalesce(a.reviewed_score,a.score,-1) DESC,t.tokens DESC,t.id) AS rank
            FROM boss.tasks t LEFT JOIN boss.value_assessments a ON a.task_id = t.id
           WHERE t.member_id = ANY($1::uuid[]) AND t.local_date BETWEEN $2::date AND $3::date AND (NOT t.private OR t.member_id = $4)
           ) sample WHERE rank<=20 ORDER BY date,tokens::bigint DESC,id LIMIT 200`, [scoped.members.map(member => member.id), range.from, range.to, actor.memberId]);
       return { statistics: await taskStatistics(client,scoped.members.map(member=>member.id),range.from,range.to,actor.memberId), items: rows.map(row => ({
-        id: row.id, memberId: row.member_id, date: row.date, title: row.title, type: row.type, status: row.status,
+        id: row.id, memberId: row.member_id, date: row.date, title: row.title, project: row.project, type: row.type, status: row.status, private: row.private,
         tokens: Number(row.tokens), cost: safeCostNumber(row.cost_minor), score: row.score, grade: row.score === null ? null : gradeOf(row.score, row.grade_bands ?? undefined),
       })) };
     });
@@ -221,23 +251,30 @@ export class DashboardService {
             AND bucket_start >= ($2::date::timestamp AT TIME ZONE $4) AND bucket_start < (($3::date + 1)::timestamp AT TIME ZONE $4)
           GROUP BY GROUPING SETS ((1, 2), (1, 2, tool))
           ORDER BY 1, 2`, [scoped.members.map(member => member.id), range.from, range.to, scoped.timezone]);
-      const hours = new Map<string, HourRow & { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; codex: number; claudeCode: number; api:number; sessions: number }>();
+      const hours = new Map<string, HourRow & { input: number; output: number; cacheRead: number; cacheWrite: number; total: number; codex: number; claudeCode: number; api:number; tools: Record<string, number>; sessions: number }>();
       for (const row of rows as (typeof rows[number] & { all_tools: number })[]) {
         const key = `${row.day}|${row.hour}`;
-        const entry = hours.get(key) ?? { date: row.day, hour: row.hour, input:0,output:0,cacheRead:0,cacheWrite:0,total:0, codex: 0, claudeCode: 0, api: 0, sessions: 0 };
+        const entry = hours.get(key) ?? { date: row.day, hour: row.hour, input:0,output:0,cacheRead:0,cacheWrite:0,total:0, codex: 0, claudeCode: 0, api: 0, tools: emptyUsageToolCounts(), sessions: 0 };
         if (row.all_tools === 1) {
           addTokens(entry, row);
           entry.sessions = row.sessions;
         } else {
           const sum = Number(row.input) + Number(row.output) + Number(row.cache_read) + Number(row.cache_write);
+          entry.tools[row.tool] = (entry.tools[row.tool] ?? 0) + sum;
           if (row.tool === 'codex') entry.codex += sum;
-          else if(row.tool==='api') entry.api += sum;
-          else entry.claudeCode += sum;
+          else if (row.tool === 'claude_code') entry.claudeCode += sum;
+          else if (row.tool === 'api') entry.api += sum;
         }
         hours.set(key, entry);
       }
       return { dates: [...range.dates], hours: [...hours.values()] };
     });
+  }
+
+  /** OKR 与 Token、任务、日报联动分析：自动区分公司/团队/个人视角并严格执行可见与隐私规则。 */
+  async okr(actor: Actor, query: DashboardOkrQuery): Promise<DashboardOkrSummary> {
+    return this.read(actor, query.memberIds, async (client, scoped) =>
+      computeDashboardOkr(client, actor, scoped, this.now(), query.days ?? 30, query.period, query.month));
   }
 
   private async read<T>(actor: Actor, memberIds: readonly string[] | undefined, work: (client: PoolClient, scoped: Scoped) => Promise<T>): Promise<T> {

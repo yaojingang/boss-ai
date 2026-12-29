@@ -71,7 +71,7 @@ export function HBars({ rows, fmt }: { rows: readonly { name: string; v: number;
   );
 }
 
-/** 100% 堆叠条：每行一个成员。 */
+/** 100% 堆叠条：每行一个成员，较宽分段内嵌百分比标签（参考报告 stacked100）。 */
 export function Stack100({ rows, keys }: { rows: readonly { name: string; parts: Record<string, number> }[]; keys: readonly { key: string; label: string; color: string }[] }) {
   return (
     <div className="hbars">
@@ -82,9 +82,15 @@ export function Stack100({ rows, keys }: { rows: readonly { name: string; parts:
           <div className="hbar" key={row.name}>
             <span className="hbar-name">{row.name}</span>
             <div className="stack100">
-              {used.map(item => (
-                <i key={item.key} style={{ flex: (row.parts[item.key] ?? 0) / total, background: item.color }} data-tip={`${row.name}\n${item.label} ${(((row.parts[item.key] ?? 0) / total) * 100).toFixed(1)}%`} />
-              ))}
+              {used.map(item => {
+                const ratio = (row.parts[item.key] ?? 0) / total;
+                const pct = Math.round(ratio * 100);
+                return (
+                  <i key={item.key} style={{ flex: ratio, background: item.color }} data-tip={`${row.name}\n${item.label} ${(ratio * 100).toFixed(1)}%`}>
+                    {pct >= 18 && <em>{pct}%</em>}
+                  </i>
+                );
+              })}
             </div>
             <b>{used.length ? `${used.length} 种` : '—'}</b>
           </div>

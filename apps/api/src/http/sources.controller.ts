@@ -17,32 +17,32 @@ export function createSourceControllers({ sources, request, limiter = new Memory
   class SourcesController {
     @Get('sources')
     async list(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req);
+      const { actor } = await request.require(req, { scope: 'admin:data:read' });
       return sources.list(actor, parse(sourcePageSchema, req.query));
     }
 
     @Post('sources')
     async create(@Req() req: HttpRequest, @Body() body: unknown) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       return sources.create(actor, parse(createSourceSchema, body));
     }
 
     @Get('sources/:id/keys')
     async keys(@Req() req: HttpRequest, @Param('id') id: string) {
-      const { actor } = await request.require(req);
+      const { actor } = await request.require(req, { scope: 'admin:data:read' });
       return sources.keys(actor, id, parse(sourcePageSchema, req.query));
     }
 
     @Post('sources/:id/keys')
     async issue(@Req() req: HttpRequest, @Param('id') id: string, @Body() body: unknown) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       return sources.issueKey(actor, id, parse(createApiKeySchema, body));
     }
 
     @Delete('keys/:id')
     @HttpCode(204)
     async revoke(@Req() req: HttpRequest, @Param('id') id: string) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:data:delete' });
       await sources.revokeKey(actor, id);
     }
   }

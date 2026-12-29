@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { describeAttention, type AttentionItem } from '../../../packages/contracts/src/attention.js';
 import { api, ApiError } from './api.js';
-import { shanghaiTime, shortDate, tokens, yuan } from './format.js';
+import { points10, pointsSum10, shanghaiTime, shortDate, tokens, yuan } from './format.js';
 import type { ModelQuota } from '../../../packages/contracts/src/tasks.js';
 
-type RuleKind = 'member_digest' | 'team_digest' | 'weekly_review' | 'budget_alert';
+type RuleKind = 'member_digest' | 'team_digest' | 'weekly_review' | 'budget_alert' | 'collector_offline';
 interface Rule {
   kind: RuleKind; recipients: string; cadence: 'daily' | 'next_day' | 'weekly' | 'realtime'; time: string | null; weekday: number | null;
   channel: 'feishu_dm' | 'feishu_group' | 'email'; enabled: boolean; state: 'on' | 'off' | 'not_connected' | 'needs_limit';
 }
 interface Outbox { id: string; kind: string; channel?: 'feishu_group' | 'feishu_dm' | 'email'; title: string; status: 'pending' | 'sent' | 'failed' | 'unknown'; attempts: number; lastError: string | null; createdAt: string; sentAt: string | null }
 interface Summary {
-  date: string; totals: { tokens: number; cost: number; tasks: number; average: number | null };
-  members: { name: string; tokens: number; cost: number; tasks: number; average: number | null }[];
+  date: string; totals: { tokens: number; cost: number; tasks: number; doneTasks?: number; scoreSum?: number; average: number | null };
+  members: { name: string; tokens: number; cost: number; tasks: number; doneTasks?: number; scoreSum?: number; average: number | null }[];
   grades: { A: number; B: number; C: number; D: number; pending: number }; attention: AttentionItem[];
 }
 interface PushView {
@@ -28,6 +28,7 @@ const RULE_TEXT: Record<RuleKind, [string, string]> = {
   team_digest: ['团队日报汇总', '排行、价值分布、需关注事项'],
   weekly_review: ['周度价值复盘', 'A 级任务、Token 效率变化'],
   budget_alert: ['预算告警', '单人单日等价成本超阈值'],
+  collector_offline: ['采集器离线提醒', '连续 2 个工作日无心跳时私聊提醒'],
 };
 const RECIPIENTS: Record<string, string> = { self: '员工本人', leads: '老板、部门负责人', boss: '老板', member_and_leads: '成员与负责人' };
 const CHANNEL: Record<Rule['channel'], string> = { feishu_dm: '飞书私聊', feishu_group: '飞书群', email: '邮件' };
@@ -114,7 +115,7 @@ export function PushPage() {
         <section className="panel">
           <div className="panel-head">
             <h3>推送规则<span className="count">{view.rules.length}</span></h3>
-            <button className="btn solid" type="button" disabled title="首期固定为四条规则">新建规则</button>
+            <button className="btn solid" type="button" disabled title="当前版本暂不支持自定义规则">新建规则</button>
           </div>
           <div className="table-wrap">
             <table>
@@ -169,9 +170,9 @@ export function PushPage() {
             <div className="feishu" aria-label="团队日报卡片预览">
               <div className="feishu-head">团队日报 · {shortDate(p.date)} 周{WEEK[new Date(`${p.date}T00:00:00Z`).getUTCDay()]}</div>
               <div className="feishu-body">
-                <div>Token <b>{tokens(p.totals.tokens)}</b> · 任务 <b>{p.totals.tasks}</b> · 价值分 <b>{p.totals.average ?? '—'}</b> · {yuan(p.totals.cost)}</div>
+                <div>Token <b>{tokens(p.totals.tokens)}</b> · 任务 <b>{p.totals.doneTasks ?? p.totals.tasks}</b> · 总分 <b>{p.totals.scoreSum !== undefined ? `${pointsSum10(p.totals.scoreSum)} 分` : points10(p.totals.average)}</b> · 均分 <b>{points10(p.totals.average)}</b> · {yuan(p.totals.cost)}</div>
                 <h5>成员排行</h5>
-                {p.members.length ? <ul>{p.members.slice(0, 5).map(member => <li key={member.name}>{member.name} · 价值分 {member.average ?? '—'} · 任务 {member.tasks}</li>)}</ul> : <div className="muted">当天没有成员用量</div>}
+                {p.members.length ? <ul>{p.members.slice(0, 5).map(member => <li key={member.name}>{member.name} · {member.scoreSum !== undefined ? `总分 ${pointsSum10(member.scoreSum)} · ` : ''}均分 {points10(member.average)} · 任务 {member.doneTasks ?? member.tasks}</li>)}</ul> : <div className="muted">当天没有成员用量</div>}
                 <h5>价值分布</h5>
                 <div>A {p.grades.A} · B {p.grades.B} · C {p.grades.C} · D {p.grades.D}{p.grades.pending ? ` · 待评估 ${p.grades.pending}` : ''}</div>
                 {p.attention.length > 0 && (

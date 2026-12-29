@@ -51,7 +51,7 @@ describe('tasks refresh', () => {
       'POST /api/collector/sync', 'GET /api/digests', 'POST /api/digests/generate', 'GET /api/tasks?days=30', 'GET /api/tasks?days=30&grade=A',
     ]);
     expect(calls.find(call => call.path === '/api/digests/generate')?.body).toEqual({ date: today.date, memberId: ADMIN_ME.member.id });
-    expect(screen.getByRole('row', { name: /交付 最新任务/ })).toHaveTextContent('95');
+    expect(screen.getByRole('row', { name: /交付 最新任务/ })).toHaveTextContent('9.5');
     expect(screen.getByText('高价值').closest('.metric')).toHaveTextContent('2项');
     expect(screen.getByRole('button', { name: '近 30 天' })).toHaveClass('on');
     expect(screen.getByRole('button', { name: /A 级/ })).toHaveClass('on');
@@ -92,7 +92,7 @@ describe('tasks refresh', () => {
     await act(async () => { filtered.finish(); });
     expect(await screen.findByText('数据已刷新')).toBeInTheDocument();
     expect(button).toBeEnabled();
-    expect(screen.getByRole('row', { name: /交付 最新任务/ })).toHaveTextContent('95');
+    expect(screen.getByRole('row', { name: /交付 最新任务/ })).toHaveTextContent('9.5');
   });
 
   it('keeps existing tasks when collection fails and allows retry', async () => {
@@ -182,5 +182,68 @@ describe('tasks refresh', () => {
     expect(screen.getByRole('button', { name: '近 30 天' })).toHaveClass('on');
     expect(screen.queryByText('交付 原有任务')).not.toBeInTheDocument();
     expect(within(screen.getByText('任务台账').closest('section')!).getAllByRole('row')).toHaveLength(2);
+  });
+
+  it('switches to monthly mode and renders per-member monthly total scores with drill-down', async () => {
+    const monthlyLedger = {
+      range: { from: '2026-11-01', to: '2026-11-10', month: '2026-11' },
+      byGrade: { A: 2, B: 1, C: 0, D: 0, pending: 0 },
+      tokensByGrade: { A: 100_000, B: 20_000, C: 0, D: 0, pending: 0 },
+      summary: { count: 3, doneCount: 3, doingCount: 0, doneScored: 3, doneScoreSum: 225, doneScoreSum10: 22.5, avgScore10: 7.5, doneA: 2, privateCount: 0, excludedAdminCount: 0 },
+      memberTotals: [{
+        memberId: ADMIN_ME.member.id, name: 'Acme 管理员', kind: 'human', department: '管理层',
+        count: 3, doneCount: 3, doingCount: 0, doneScored: 3, doneScoreSum: 225, doneScoreSum10: 22.5, avgScore10: 7.5, doneA: 2,
+        tokens: 120_000, cost: 36, topProjects: [{ project: 'boss-ai', doneCount: 3, doneScoreSum10: 22.5 }],
+      }],
+      projects: [{ project: 'boss-ai', count: 3, doneCount: 3, doneScoreSum10: 22.5 }],
+      items: [task('月度交付', 85)],
+      nextCursor: null,
+    };
+    const { calls } = install({ 'GET /api/tasks': () => ({ status: 200, body: monthlyLedger }) });
+    render(page());
+    await screen.findByText('交付 月度交付');
+    await userEvent.click(screen.getByRole('button', { name: '按月' }));
+    expect(calls.some(call => call.path.includes('month='))).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: '人员总分汇总' }));
+    expect(await screen.findByText('22.5 分')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '看明细' }));
+    expect(calls.some(call => call.path.includes(`member=${ADMIN_ME.member.id}`))).toBe(true);
+  });
+
+  it('never strands the user when memberKind filters down to zero members on the summary tab', async () => {
+    const twoMembers = {
+      range: { from: '2026-11-04', to: '2026-11-10' },
+      byGrade: { A: 2, B: 0, C: 0, D: 0, pending: 0 },
+      tokensByGrade: { A: 100_000, B: 0, C: 0, D: 0, pending: 0 },
+      summary: { count: 2, doneCount: 2, doingCount: 0, doneScored: 2, doneScoreSum: 170, doneScoreSum10: 17, avgScore10: 8.5, doneA: 2, privateCount: 0, excludedAdminCount: 0 },
+      memberTotals: [
+        { memberId: ADMIN_ME.member.id, name: 'Acme 管理员', kind: 'human', department: '管理层', count: 1, doneCount: 1, doingCount: 0, doneScored: 1, doneScoreSum: 85, doneScoreSum10: 8.5, avgScore10: 8.5, doneA: 1, tokens: 50_000, cost: 15, topProjects: [] },
+        { memberId: 'member-2', name: '李明', kind: 'human', department: '研发', count: 1, doneCount: 1, doingCount: 0, doneScored: 1, doneScoreSum: 85, doneScoreSum10: 8.5, avgScore10: 8.5, doneA: 1, tokens: 50_000, cost: 15, topProjects: [] },
+      ],
+      projects: [{ project: 'boss-ai', count: 2, doneCount: 2, doneScoreSum10: 17 }],
+      items: [task('人类任务', 85)],
+      nextCursor: null,
+    };
+    const emptyAgents = {
+      range: { from: '2026-11-04', to: '2026-11-10' },
+      byGrade: { A: 0, B: 0, C: 0, D: 0, pending: 0 },
+      tokensByGrade: { A: 0, B: 0, C: 0, D: 0, pending: 0 },
+      summary: { count: 0, doneCount: 0, doingCount: 0, doneScored: 0, doneScoreSum: 0, doneScoreSum10: 0, avgScore10: null, doneA: 0, privateCount: 0, excludedAdminCount: 0 },
+      memberTotals: [],
+      projects: [],
+      items: [],
+      nextCursor: null,
+    };
+    install({
+      'GET /api/tasks': call => ({ status: 200, body: call.path.includes('memberKind=agent') ? emptyAgents : twoMembers }),
+    });
+    render(page());
+    await screen.findByText('交付 人类任务');
+    await userEvent.click(screen.getByRole('button', { name: '人员总分汇总' }));
+    await userEvent.click(screen.getByRole('button', { name: '仅 Agent' }));
+    expect(await screen.findByText('当前筛选条件下暂无成员汇总记录')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '全部成员' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: '全部成员' }));
+    expect(await screen.findByText('李明')).toBeInTheDocument();
   });
 });

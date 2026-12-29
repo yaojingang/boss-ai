@@ -7,8 +7,10 @@ const issues = (result: { success: boolean; error?: { issues: { path: PropertyKe
 const OWNER = '11111111-1111-4111-8111-111111111111';
 
 describe('createMemberSchema', () => {
-  it('accepts a human with a login and an agent with an owner', () => {
+  it('accepts a human with an email or plain username login and an agent with an owner', () => {
     expect(createMemberSchema.safeParse({ kind: 'human', name: ' 新同事 ', email: 'new@example.com', password: 'first password' }).data?.name).toBe('新同事');
+    expect(createMemberSchema.safeParse({ kind: 'human', name: '系统管理员', email: 'admin', password: 'first password' }).data?.email).toBe('admin');
+    expect(createMemberSchema.safeParse({ kind: 'human', name: '非法账号', email: 'bad user!' }).success).toBe(false);
     expect(createMemberSchema.safeParse({ kind: 'agent', name: '巡检', ownerMemberId: OWNER }).success).toBe(true);
   });
 

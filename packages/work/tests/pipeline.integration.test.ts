@@ -114,7 +114,7 @@ describe('grouping and rules fallback', () => {
       edit = new DigestService(database.runtime, original, clock).editTask({ orgId, memberId, departmentId: null, grants: [] }, taskId, { title: '手工最终标题' }).finally(() => { settled = true; });
       let waiting = false;
       for (let i = 0; i < 100 && !settled; i++) {
-        const result = await database.owner.query<{ waiting: boolean }>("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE OF t%') AS waiting");
+        const result = await database.owner.query<{ waiting: boolean }>("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND (query LIKE '%FOR UPDATE OF t%' OR query LIKE '%pg_advisory_xact_lock%')) AS waiting");
         if (result.rows[0]!.waiting) { waiting = true; break; }
         await new Promise(resolve => setTimeout(resolve, 10));
       }
@@ -344,6 +344,79 @@ describe('with a model', () => {
     await database.owner.query("UPDATE boss.tasks SET private = true WHERE project = 'geo'");
     await pipeline.run(orgId, memberId, DATE);
     expect((await digest()).todo.done.map(item => item.text)).not.toContain('模型：GEO 采集');
+  });
+
+  it('batches more than 40 candidates, keeps partial batch results on limit, and skips assessed tasks with onlyPending', async () => {
+    const bulkMember = (await sql<{ id: string }>("INSERT INTO boss.members (org_id, kind, name) VALUES ($1, 'human', '高频员工') RETURNING id", [orgId]))[0]!.id;
+    const bulkDate = '2026-11-07';
+    // 写入 85 个不同会话（跨 2 个项目）以触发 3 批评估（40 + 40 + 5）
+    for (let i = 1; i <= 85; i++) {
+      const project = i % 2 === 0 ? 'boss-ai' : 'geo';
+      const sid = (await sql<{ id: string }>(
+        `INSERT INTO boss.ai_sessions (org_id, member_id, tool, external_id, project, prompt_summary, turns, started_at, ended_at)
+         VALUES ($1, $2, 'codex', $3, $4, $5, 2, '2026-11-07T02:00:00Z', '2026-11-07T02:05:00Z') RETURNING id`,
+        [orgId, bulkMember, `bulk-${i}`, project, `完成任务 #${i}`]))[0]!.id;
+      await database.owner.query(
+        `INSERT INTO boss.usage_records (org_id, member_id, session_id, tool, model, bucket_start, input, output, cache_read, cache_write, cost_minor, price_sample)
+         VALUES ($1, $2, $3, 'codex', 'gpt-6.1', '2026-11-07T02:00:00Z', 100, 50, $4, 0, 1, true)`,
+        [orgId, bulkMember, sid, i * 100]);
+    }
+    try {
+      // 额度限制为 2：前 2 批（80 条）评估成功并落库，第 3 批（5 条）保留规则标题待评估
+      const limitedModel = new FakeModel();
+      const limitedPipeline = new DigestPipeline(database.runtime, limitedModel, { now: clock, dailyCallLimit: 2 });
+      const first = await limitedPipeline.run(orgId, bulkMember, bulkDate);
+      expect(first).toEqual({ tasks: 85, source: 'llm' });
+      expect(limitedModel.inputs.map(item => item.candidates.length)).toEqual([40, 40]);
+      const assessedAfterFirst = (await sql<{ count: number }>(
+        'SELECT count(*)::int AS count FROM boss.value_assessments a JOIN boss.tasks t ON t.id = a.task_id WHERE t.member_id = $1 AND t.local_date = $2',
+        [bulkMember, bulkDate]))[0]!.count;
+      expect(assessedAfterFirst).toBe(80);
+      const digestAfterFirst = (await sql<{ source: string; summary: string }>(
+        'SELECT source, summary FROM boss.daily_digests WHERE member_id = $1 AND local_date = $2',
+        [bulkMember, bulkDate]))[0]!;
+      expect(digestAfterFirst.source).toBe('llm');
+
+      // 使用 onlyPending 补评：仅向模型发送剩余 5 条待评估任务，且保留已有 LLM 日报摘要不被尾部批次覆盖
+      const pendingModel = new FakeModel();
+      const fullPipeline = new DigestPipeline(database.runtime, pendingModel, { now: clock, dailyCallLimit: 10 });
+      const second = await fullPipeline.run(orgId, bulkMember, bulkDate, { onlyPending: true });
+      expect(second).toEqual({ tasks: 85, source: 'llm' });
+      expect(pendingModel.inputs.map(item => item.candidates.length)).toEqual([5]);
+      const assessedAfterSecond = (await sql<{ count: number }>(
+        'SELECT count(*)::int AS count FROM boss.value_assessments a JOIN boss.tasks t ON t.id = a.task_id WHERE t.member_id = $1 AND t.local_date = $2',
+        [bulkMember, bulkDate]))[0]!.count;
+      expect(assessedAfterSecond).toBe(85);
+      const digestAfterSecond = (await sql<{ source: string; summary: string }>(
+        'SELECT source, summary FROM boss.daily_digests WHERE member_id = $1 AND local_date = $2',
+        [bulkMember, bulkDate]))[0]!;
+      expect(digestAfterSecond).toEqual(digestAfterFirst);
+
+      // 再次 onlyPending：全部已评估，不额外消耗模型调用，且保留 source='llm' 与摘要
+      pendingModel.inputs = [];
+      const third = await fullPipeline.run(orgId, bulkMember, bulkDate, { onlyPending: true });
+      expect(third).toEqual({ tasks: 85, source: 'llm' });
+      expect(pendingModel.inputs).toHaveLength(0);
+      const digestAfterThird = (await sql<{ source: string; summary: string }>(
+        'SELECT source, summary FROM boss.daily_digests WHERE member_id = $1 AND local_date = $2',
+        [bulkMember, bulkDate]))[0]!;
+      expect(digestAfterThird).toEqual(digestAfterFirst);
+
+      // 已复核任务即使旧模型版本不同也不应被 onlyPending 反复重评
+      await database.owner.query(
+        `UPDATE boss.value_assessments SET model_version = 'v0', reviewed_score = 95
+          WHERE task_id = (SELECT id FROM boss.tasks WHERE member_id = $1 AND local_date = $2 LIMIT 1)`,
+        [bulkMember, bulkDate]);
+      pendingModel.inputs = [];
+      await fullPipeline.run(orgId, bulkMember, bulkDate, { onlyPending: true });
+      expect(pendingModel.inputs).toHaveLength(0);
+    } finally {
+      await database.owner.query('DELETE FROM boss.daily_digests WHERE member_id = $1', [bulkMember]);
+      await database.owner.query('DELETE FROM boss.tasks WHERE member_id = $1', [bulkMember]);
+      await database.owner.query('DELETE FROM boss.usage_records WHERE member_id = $1', [bulkMember]);
+      await database.owner.query('DELETE FROM boss.ai_sessions WHERE member_id = $1', [bulkMember]);
+      await database.owner.query('DELETE FROM boss.members WHERE id = $1', [bulkMember]);
+    }
   });
 });
 

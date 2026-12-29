@@ -4,11 +4,11 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe,expect,it } from 'vitest';
 import { AuthContext } from '../src/auth.js';
 import { SkillsPage } from '../src/skills.js';
-import { fakeApi, ADMIN_ME as BASE_ME } from './fake-api.js';
+import { fakeApi, ADMIN_ME as BASE_ME, STAFF_ME } from './fake-api.js';
 const ADMIN_ME={...BASE_ME,member:{...BASE_ME.member,id:'00000000-0000-4000-8000-000000000001'},permissions:[...BASE_ME.permissions,'boss.skills.manage']};
 
 const skill={id:'skill-1',name:'product-build',version:'1.0.0',description:'构建产品',source:{id:'source-1',name:'构建系统'},owner:{id:ADMIN_ME.member.id,name:'负责人'},manifest:{},status:'active',todayRuns:1};
-function show(){render(<MemoryRouter><AuthContext.Provider value={{me:ADMIN_ME,refresh:async()=>{},signOut:async()=>{}}}><SkillsPage/></AuthContext.Provider></MemoryRouter>);}
+function show(me=ADMIN_ME){render(<MemoryRouter><AuthContext.Provider value={{me,refresh:async()=>{},signOut:async()=>{}}}><SkillsPage/></AuthContext.Provider></MemoryRouter>);}
 const base={
   'GET /api/skills':()=>({status:200,body:{items:[],nextCursor:null}}),
   'GET /api/personal-tokens':()=>({status:200,body:{items:[],nextCursor:null}}),
@@ -57,5 +57,32 @@ describe('Skill integration page',()=>{
   it('retries token and subject loading together, and never shows a token from a failed issuance',async()=>{
     let failed=true;fakeApi({...base,'GET /api/personal-tokens/subjects':()=>failed?{status:503}:base['GET /api/personal-tokens/subjects'](),'POST /api/personal-tokens':()=>({status:403})});show();
     await screen.findByText('个人令牌加载失败');failed=false;await userEvent.click(screen.getByRole('button',{name:'重试个人令牌'}));await userEvent.type(screen.getByLabelText('令牌名称'),'Codex');await userEvent.click(screen.getByRole('button',{name:'创建个人令牌'}));expect(await screen.findByText('权限不足，请刷新页面')).toBeInTheDocument();expect(screen.queryByLabelText('新个人令牌')).not.toBeInTheDocument();
+  });
+  it('renders expired personal tokens with a gray badge and avoids mislabeling unloaded subject pages',async()=>{
+    const expired={id:'token-exp',name:'旧令牌',memberId:'00000000-0000-4000-8000-000000000099',prefix:'boss_expired',expiresAt:'2020-01-01T00:00:00Z',revokedAt:null,createdAt:'2019-10-01T00:00:00Z'};
+    fakeApi({
+      ...base,
+      'GET /api/personal-tokens':()=>({status:200,body:{items:[expired],nextCursor:null}}),
+      'GET /api/personal-tokens/subjects':()=>({status:200,body:{items:[{id:ADMIN_ME.member.id,name:'本人',kind:'human'}],nextCursor:'more-subjects'}}),
+    });
+    show();
+    const badge=await screen.findByText('已过期');
+    expect(badge).toHaveClass('bd','gray');
+    expect(badge).not.toHaveClass('green');
+    expect(screen.queryByText('成员已不可用')).not.toBeInTheDocument();
+  });
+  it('offers employee Skill package downloads and step-by-step MCP setup, while exposing boss-admin download only to system_admin',async()=>{
+    fakeApi(base);
+    const {unmount}=render(<MemoryRouter><AuthContext.Provider value={{me:STAFF_ME,refresh:async()=>{},signOut:async()=>{}}}><SkillsPage/></AuthContext.Provider></MemoryRouter>);
+    expect(await screen.findByRole('link',{name:'下载 boss-collector.zip'})).toHaveAttribute('href','/api/skills/packages/boss-collector.zip');
+    expect(screen.getByRole('link',{name:'下载 boss-report.zip'})).toHaveAttribute('href','/api/skills/packages/boss-report.zip');
+    expect(screen.queryByRole('link',{name:'下载 boss-admin.zip'})).not.toBeInTheDocument();
+    expect(screen.getAllByText(/boss-report\.mjs/).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button',{name:'复制 MCP 配置'})).toBeEnabled();
+    unmount();
+
+    fakeApi(base);
+    show(ADMIN_ME);
+    expect(await screen.findByRole('link',{name:'下载 boss-admin.zip'})).toHaveAttribute('href','/api/skills/packages/boss-admin.zip');
   });
 });

@@ -9,10 +9,62 @@ import {
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
 import { fail } from './errors.js';
 
-type AccountPort = Pick<AuthService, 'emailTaken' | 'setPassword' | 'setAccountStatus' | 'accountsFor'>;
+type AccountPort = Pick<AuthService, 'emailTaken' | 'setPassword' | 'setAccountStatus' | 'accountsFor'> & Partial<Pick<AuthService, 'deleteUnusedAccount'>>;
+type CliTokenPort = { revokeAllForMember(memberId: string, exceptId?: string): Promise<void> };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACTIVE_GRANT = 'g.revoked_at IS NULL AND (g.valid_until IS NULL OR g.valid_until > now())';
+
+/** 全部指向 boss.members 的业务表外键检查（删 boss_auth.accounts 前必须逐一确认零记录）。 */
+export const MEMBER_HISTORY_TABLES = [
+  'members', 'grants', 'audit_events', 'devices', 'ai_sessions', 'usage_records', 'usage_daily',
+  'tasks', 'value_assessments', 'daily_digests', 'push_outbox', 'budget_policies', 'member_channels',
+  'activity_events', 'value_models', 'member_identities', 'artifacts', 'evidence_refreshes',
+  'assessment_reviews', 'reassessment_runs', 'skills', 'task_report_receipts', 'skill_runs',
+  'price_books', 'liekan_calls', 'system_usage', 'okr_objectives', 'okr_key_results', 'okr_projects',
+  'okr_project_members', 'okr_tasks', 'okr_work_links', 'okr_updates', 'site_settings', 'web_releases',
+  'ai_workbenches', 'llm_settings',
+] as const;
+
+const MEMBER_HISTORY_CHECKS = [
+  'SELECT 1 FROM boss.members WHERE owner_member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.grants WHERE member_id = $1 OR created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.audit_events WHERE actor_member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.devices WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.ai_sessions WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.usage_records WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.usage_daily WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.tasks WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.value_assessments WHERE reviewed_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.daily_digests WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.push_outbox WHERE created_by = $1 OR recipient_member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.budget_policies WHERE updated_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.member_channels WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.activity_events WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.value_models WHERE created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.member_identities WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.artifacts WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.evidence_refreshes WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.assessment_reviews WHERE reviewer_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.reassessment_runs WHERE requester_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.skills WHERE owner_member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.task_report_receipts WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.skill_runs WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.price_books WHERE created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.liekan_calls WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.system_usage WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_objectives WHERE owner_id = $1 OR created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_key_results WHERE owner_id = $1 OR created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_projects WHERE owner_id = $1 OR created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_project_members WHERE member_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_tasks WHERE assignee_id = $1 OR created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_work_links WHERE created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.okr_updates WHERE actor_id = $1 LIMIT 1',
+  'SELECT 1 FROM boss.site_settings WHERE updated_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.web_releases WHERE published_by = $1 OR promoted_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.ai_workbenches WHERE created_by = $1 LIMIT 1',
+  'SELECT 1 FROM boss.llm_settings WHERE updated_by = $1 LIMIT 1',
+] as const;
 
 const MEMBER_SELECT = `
   SELECT m.id, m.kind, m.name, m.email, m.status,
@@ -84,7 +136,7 @@ async function audit(client: PoolClient, actor: Actor, action: string, targetKin
 }
 
 export class MemberService {
-  constructor(private readonly pool: ConnectionPool, private readonly accounts: AccountPort) {}
+  constructor(private readonly pool: ConnectionPool, private readonly accounts: AccountPort, private readonly cliTokens?: CliTokenPort) {}
 
   /** 每次请求重新加载已验证组织内的有效身份与授权。 */
   async loadActor(orgId: string, memberId: string): Promise<Actor | null> {
@@ -95,14 +147,27 @@ export class MemberService {
     await withOrgTransaction(this.pool, actor, ({ client }) => audit(client, actor, 'auth.login', 'member', actor.memberId));
   }
 
+  async recordPasswordChange(actor: Actor, exceptCliTokenId?: string): Promise<void> {
+    await this.cliTokens?.revokeAllForMember(actor.memberId, exceptCliTokenId);
+    await withOrgTransaction(this.pool, actor, ({ client }) => audit(client, actor, 'auth.password_changed', 'member', actor.memberId));
+  }
+
   async profile(actor: Actor): Promise<MeView> {
     return withOrgTransaction(this.pool, actor, async ({ client }) => {
       const org = (await client.query<{ id: string; name: string; timezone: string }>('SELECT id, name, timezone FROM boss.orgs WHERE id = $1', [actor.orgId])).rows[0];
       const member = (await client.query<MemberRow>(`${MEMBER_SELECT} WHERE m.id = $1`, [actor.memberId])).rows[0];
       if (!org || !member) throw fail('NOT_FOUND');
+      const managedIds = [...new Set(actor.grants.flatMap(grant => (grant.role === 'department_lead' && grant.scope.kind === 'department' ? [grant.scope.departmentId] : [])))];
+      const managedDepartments = managedIds.length
+        ? (await client.query<{ id: string; name: string }>(
+          'SELECT id, name FROM boss.departments WHERE id = ANY($1::uuid[]) ORDER BY name COLLATE "C", id',
+          [managedIds],
+        )).rows
+        : [];
       return {
         member: { id: member.id, name: member.name, email: member.email, kind: member.kind },
         department: member.department_id ? { id: member.department_id, name: member.department_name! } : null,
+        managedDepartments,
         org,
         roles: ['employee', ...sortRoles(actor.grants.map(grant => grant.role))],
         permissions: [...permissionsOf(actor)].sort(),
@@ -183,8 +248,64 @@ export class MemberService {
       }
       await audit(client, actor, 'member.updated', 'member', memberId, { fields: Object.keys(value) });
     });
-    if (value.status && value.status !== target.status) await this.accounts.setAccountStatus(memberId, value.status);
+    if (value.status && value.status !== target.status) {
+      await this.accounts.setAccountStatus(memberId, value.status);
+      if (value.status === 'disabled') await this.cliTokens?.revokeAllForMember(memberId);
+    }
     return this.view(actor, memberId);
+  }
+
+  /** 受控删除空成员：先锁定目标行并穷举校验全部业务外键表，确认零历史后再清理凭据并物理删除，防止跨池误删登录账号。 */
+  async deleteMember(actor: Actor, memberId: string): Promise<void> {
+    await this.visibleMember(actor, memberId);
+    if (!canManage(actor)) throw fail('FORBIDDEN');
+    if (memberId === actor.memberId) throw fail('CANNOT_DISABLE_SELF');
+    await withOrgTransaction(this.pool, actor, async ({ client }) => {
+      await this.lockAdministrators(client, actor.orgId);
+      const locked = (await client.query('SELECT 1 FROM boss.members WHERE id = $1 FOR UPDATE', [memberId])).rowCount;
+      if (!locked) throw fail('NOT_FOUND');
+      await this.requireOtherAdmin(client, { memberId });
+      for (const sql of MEMBER_HISTORY_CHECKS) {
+        if ((await client.query(sql, [memberId])).rowCount) throw fail('MEMBER_HAS_HISTORY');
+      }
+      if (this.accounts.deleteUnusedAccount && !(await this.accounts.deleteUnusedAccount(memberId))) {
+        throw fail('MEMBER_HAS_HISTORY');
+      }
+      try {
+        await client.query('DELETE FROM boss.members WHERE id = $1', [memberId]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23503') throw fail('MEMBER_HAS_HISTORY');
+        throw error;
+      }
+      await audit(client, actor, 'member.deleted', 'member', memberId);
+    });
+  }
+
+  /** 受控删除空部门：仅当无成员、子部门、授权或 OKR 引用时允许物理删除。 */
+  async deleteDepartment(actor: Actor, departmentId: string): Promise<void> {
+    if (!UUID.test(departmentId)) throw fail('NOT_FOUND');
+    if (!canManage(actor)) throw fail('FORBIDDEN');
+    await withOrgTransaction(this.pool, actor, async ({ client }) => {
+      const exists = (await client.query<{ name: string }>('SELECT name FROM boss.departments WHERE id = $1 FOR UPDATE', [departmentId])).rows[0];
+      if (!exists) throw fail('NOT_FOUND');
+      const refs = [
+        'SELECT 1 FROM boss.members WHERE department_id = $1 LIMIT 1',
+        'SELECT 1 FROM boss.departments WHERE parent_id = $1 LIMIT 1',
+        'SELECT 1 FROM boss.grants WHERE department_id = $1 LIMIT 1',
+        'SELECT 1 FROM boss.okr_objectives WHERE department_id = $1 LIMIT 1',
+        'SELECT 1 FROM boss.okr_projects WHERE department_id = $1 LIMIT 1',
+      ];
+      for (const sql of refs) {
+        if ((await client.query(sql, [departmentId])).rowCount) throw fail('DEPARTMENT_IN_USE');
+      }
+      try {
+        await client.query('DELETE FROM boss.departments WHERE id = $1', [departmentId]);
+      } catch (error) {
+        if ((error as { code?: string }).code === '23503') throw fail('DEPARTMENT_IN_USE');
+        throw error;
+      }
+      await audit(client, actor, 'department.deleted', 'department', departmentId, { name: exists.name });
+    });
   }
 
   async setPassword(actor: Actor, memberId: string, input: unknown): Promise<void>;
@@ -192,9 +313,11 @@ export class MemberService {
   async setPassword(actor: Actor, memberId: string, input: unknown): Promise<void> {
     const target = await this.visibleMember(actor, memberId);
     if (!canManage(actor)) throw fail('FORBIDDEN');
+    if (memberId === actor.memberId) throw fail('USE_SELF_PASSWORD_CHANGE');
     const { password } = parse(setPasswordSchema, typeof input === 'string' ? { password: input } : input);
     if (target.kind !== 'human' || !target.email) throw fail('EMAIL_REQUIRED_FOR_LOGIN');
     await this.applyPassword(actor.orgId, memberId, target.email, password);
+    await this.cliTokens?.revokeAllForMember(memberId);
     await withOrgTransaction(this.pool, actor, ({ client }) => audit(client, actor, 'member.password_set', 'member', memberId));
   }
 

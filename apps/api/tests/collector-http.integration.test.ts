@@ -98,7 +98,7 @@ describe('ingest over HTTP', () => {
     expect((await machine.request('POST', '/v1/devices/status', { ...diagnostics, memberId: 'foreign' }, { bearer: token })).status).toBe(422);
     expect((await machine.request('POST', '/v1/devices/status', { ...diagnostics, parseErrors: -1 }, { bearer: token })).status).toBe(422);
     expect((await machine.request('POST', '/v1/devices/status', { ...diagnostics, lastError: 'arbitrary secret text' }, { bearer: token })).status).toBe(422);
-    expect((await machine.request('POST', '/v1/devices/status', diagnostics, { bearer: token })).body).toEqual(policy);
+    expect((await machine.request('POST', '/v1/devices/status', diagnostics, { bearer: token })).body).toMatchObject(policy);
     const view = await yao.request('GET', '/api/collector');
     expect(view.body).toMatchObject({ privacy: policy, canManagePrivacy: true, devices: [expect.objectContaining({ pendingSessions: 2, pendingUsageRows: 3, parseErrors: 1, lastError: 'upload_failed' })] });
     const session = { tool: 'codex', externalId: 'privacy-check', project: 'Acme', promptSummary: 'organization private instruction', turns: 1, startedAt: currentHour(), endedAt: currentHour() };
@@ -171,6 +171,90 @@ describe('usage pages over HTTP', () => {
     expect((await yao.request('GET', `/api/usage?memberId=${staffMe.member.id}`)).status).toBe(200);
   });
 
+  it('syncs device heartbeat, discovered projects and owner-only policy with optimistic locking and privacy-safe audit', async () => {
+    const staffPairing = await staff.request('POST', '/api/devices/pairing-codes');
+    expect(staffPairing.status).toBe(201);
+    const staffPaired = await machine.request('POST', '/v1/devices/pair', { code: staffPairing.body.code, name: '研发员工 MacBook', platform: 'darwin' });
+    expect(staffPaired.status).toBe(201);
+    const staffToken: string = staffPaired.body.token;
+    const staffDeviceId: string = staffPaired.body.deviceId;
+    const discovered = [
+      { projectKey: '1111111111111111', displayName: 'boss-ai', sessionCount: 8, lastActivityAt: currentHour() },
+      { projectKey: '2222222222222222', displayName: 'personal / notes', sessionCount: 3, lastActivityAt: currentHour() },
+    ];
+    const hb = await machine.request('POST', '/v1/devices/status', {
+      pendingSessions: 0, pendingUsageRows: 0, parseErrors: 0, lastError: null,
+      collectorVersion: '0.2.0', syncIntervalMinutes: 15, policySyncedVersion: 0, discoveredProjects: discovered,
+    }, { bearer: staffToken });
+    expect(hb.status).toBe(200);
+    expect(hb.body).toMatchObject({ uploadPrompts: true, devicePolicy: { version: 0, mode: 'selected', enabledProjectKeys: [] } });
+
+    const policyInput = {
+      expectedVersion: 0,
+      mode: 'selected',
+      enabledProjectKeys: ['1111111111111111'],
+      excludeKeywords: ['秘密简历', '个人体检'],
+      mixedProjectRules: [{ projectKey: '2222222222222222', includeKeywords: ['客户交付', 'BOSS'] }],
+      globalIncludeKeywords: [],
+    };
+    // CSRF 缺失拒绝、老板/他人无权改员工设备目录（403）、员工改他人设备返回 404
+    expect((await staff.request('PATCH', `/api/devices/${staffDeviceId}/policy`, policyInput, { csrf: false })).status).toBe(403);
+    expect((await yao.request('PATCH', `/api/devices/${staffDeviceId}/policy`, policyInput)).status).toBe(403);
+    const ownerDeviceId = (await yao.request('GET', '/api/collector')).body.devices[0].id;
+    expect((await staff.request('PATCH', `/api/devices/${ownerDeviceId}/policy`, policyInput)).status).toBe(404);
+
+    // 本人更新成功
+    const updated = await staff.request('PATCH', `/api/devices/${staffDeviceId}/policy`, policyInput);
+    expect(updated.status).toBe(200);
+    expect(updated.body).toMatchObject({ version: 1, mode: 'selected', enabledProjectKeys: ['1111111111111111'], excludeKeywords: ['秘密简历', '个人体检'] });
+
+    // 旧版本乐观锁冲突返回 409
+    expect((await staff.request('PATCH', `/api/devices/${staffDeviceId}/policy`, policyInput)).status).toBe(409);
+
+    // 审计日志不泄露任何关键词原文
+    const audits = (await database.owner.query<{ detail: unknown }>("SELECT detail FROM boss.audit_events WHERE action = 'device.policy_updated' AND target_id = $1", [staffDeviceId])).rows;
+    expect(audits).toHaveLength(1);
+    expect(JSON.stringify(audits[0]!.detail)).not.toContain('秘密简历');
+    expect(JSON.stringify(audits[0]!.detail)).not.toContain('客户交付');
+    expect(audits[0]!.detail).toMatchObject({ policyVersion: 1, mode: 'selected', enabledProjectCount: 1, excludeKeywordCount: 2, mixedRuleCount: 1 });
+
+    // 管理者查看下属设备时只读且不暴露下属关键词原文
+    const staffMe = (await staff.request('GET', '/api/me')).body;
+    const bossView = await yao.request('GET', `/api/collector?memberId=${staffMe.member.id}`);
+    expect(bossView.status).toBe(200);
+    const bossDevice = bossView.body.devices.find((d: { id: string }) => d.id === staffDeviceId);
+    expect(bossDevice).toMatchObject({ collectorVersion: '0.2.0', syncIntervalMinutes: 15, canManagePolicy: false });
+    expect(JSON.stringify(bossDevice)).not.toContain('秘密简历');
+    expect(JSON.stringify(bossDevice)).not.toContain('客户交付');
+
+    // 本人查看自己设备可看到完整策略和候选目录
+    const selfView = await staff.request('GET', '/api/collector');
+    const selfDevice = selfView.body.devices.find((d: { id: string }) => d.id === staffDeviceId);
+    expect(selfDevice).toMatchObject({
+      canManagePolicy: true,
+      discoveredProjects: discovered,
+      policy: { version: 1, enabledProjectKeys: ['1111111111111111'], excludeKeywords: ['秘密简历', '个人体检'] },
+    });
+
+    // 本机离线过期的 localPolicyOverride（baseVersion=0 < 1）不会覆盖云端版本 1
+    const stalePush = await machine.request('POST', '/v1/devices/status', {
+      pendingSessions: 0, pendingUsageRows: 0, parseErrors: 0, lastError: null,
+      localPolicyOverride: { baseVersion: 0, mode: 'all', enabledProjectKeys: [], excludeKeywords: [], mixedProjectRules: [], globalIncludeKeywords: [] },
+    }, { bearer: staffToken });
+    expect(stalePush.status).toBe(200);
+    expect(stalePush.body.devicePolicy).toMatchObject({ version: 1, mode: 'selected', enabledProjectKeys: ['1111111111111111'] });
+
+    // 基于最新版本（baseVersion=1）的本机修改原子生效并递增为 2
+    const freshPush = await machine.request('POST', '/v1/devices/status', {
+      pendingSessions: 0, pendingUsageRows: 0, parseErrors: 0, lastError: null, policySyncedVersion: 1,
+      localPolicyOverride: { baseVersion: 1, mode: 'selected', enabledProjectKeys: ['1111111111111111', '2222222222222222'], excludeKeywords: ['秘密简历'], mixedProjectRules: [], globalIncludeKeywords: [] },
+    }, { bearer: staffToken });
+    expect(freshPush.status).toBe(200);
+    expect(freshPush.body.devicePolicy).toMatchObject({ version: 2, enabledProjectKeys: ['1111111111111111', '2222222222222222'] });
+
+    expect((await staff.request('DELETE', `/api/devices/${staffDeviceId}`)).status).toBe(204);
+  });
+
   it('revokes a device so its token stops working', async () => {
     const collector = await yao.request('GET', '/api/collector');
     const deviceId = collector.body.devices[0].id;
@@ -188,6 +272,11 @@ describe('dashboard over HTTP', () => {
     expect(summary.body.members.map((member: { name: string }) => member.name)).toEqual(['Acme 管理员', '研发员工']);
     expect((await staff.request('GET', '/api/dashboard')).body.members.map((member: { name: string }) => member.name)).toEqual(['研发员工']);
     expect((await yao.request('GET', '/api/dashboard?days=9')).status).toBe(422);
+    const currentMonth = new Date(currentHour()).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 7);
+    const monthly = await yao.request('GET', `/api/dashboard?month=${currentMonth}`);
+    expect(monthly.status).toBe(200);
+    expect(monthly.body.range.from).toBe(`${currentMonth}-01`);
+    expect((await yao.request('GET', '/api/dashboard?month=2026-13')).status).toBe(422);
     expect((await new Browser(() => base).request('GET', '/api/dashboard')).status).toBe(401);
     const overview = await yao.request('GET', '/api/overview');
     expect(overview.status).toBe(200);
@@ -230,10 +319,23 @@ describe('digests over HTTP', () => {
     expect((await staff.request('POST', '/api/digests/generate', { date: '2026-11-09', memberId: me.member.id })).status).toBe(404);
     const task = (await yao.request('GET', '/api/tasks?days=7')).body.items[0];
     expect(task).toMatchObject({ member: { name: 'Acme 管理员' } });
+    const sessions = await yao.request('GET', `/api/tasks/${task.id}/sessions`);
+    expect(sessions.status).toBe(200);
+    expect(sessions.body.taskId).toBe(task.id);
+    expect(sessions.body.items.length).toBeGreaterThan(0);
+    expect((await staff.request('GET', `/api/tasks/${task.id}/sessions`)).status).toBe(404);
+    expect((await new Browser(() => base).request('GET', `/api/tasks/${task.id}/sessions`)).status).toBe(401);
+    const currentMonth = new Date(currentHour()).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 7);
+    const monthlyLedger = await yao.request('GET', `/api/tasks?month=${currentMonth}&status=done&memberKind=human`);
+    expect(monthlyLedger.status).toBe(200);
+    expect(monthlyLedger.body.summary).toBeDefined();
+    expect((await yao.request('GET', '/api/tasks?month=bad')).status).toBe(422);
+    expect((await yao.request('GET', '/api/tasks?project=foo%00bar')).status).toBe(422);
     expect((await staff.request('PATCH', `/api/tasks/${task.id}`, { title: '越权' })).status).toBe(404);
     expect((await staff.request('PUT', `/api/tasks/${task.id}/review`, { score: 90, reason: '越权' })).status).toBe(404);
     expect((await yao.request('PATCH', `/api/tasks/${task.id}`, { private: true })).status).toBe(204);
     expect((await yao.request('GET', '/api/tasks?days=9')).status).toBe(422);
+    expect((await yao.request('GET', `/api/dashboard/tasks?month=${currentMonth}`)).status).toBe(200);
     expect((await yao.request('GET', '/api/dashboard/tasks?days=7')).body.items[0]).toMatchObject({ title: '后端开发方案' });
   });
 });

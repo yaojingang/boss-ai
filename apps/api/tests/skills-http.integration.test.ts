@@ -227,4 +227,31 @@ describe('Skill, Agent and proactive reporting', () => {
     const flags = (await db.owner.query("SELECT relname, relforcerowsecurity FROM pg_class WHERE oid IN ('boss.skills'::regclass,'boss.skill_runs'::regclass,'boss.reported_tasks'::regclass,'boss.task_report_receipts'::regclass)")).rows;
     expect(flags).toHaveLength(4); expect(flags.every(row => row.relforcerowsecurity)).toBe(true);
   });
+
+  it('serves downloadable employee Skill packages (.zip/.tgz) and restricts boss-admin package to super-admin', async () => {
+    const collectorZip = await fetch(`${base}/api/skills/packages/boss-collector.zip`);
+    expect(collectorZip.status).toBe(200);
+    expect(collectorZip.headers.get('content-type')).toContain('application/zip');
+    expect(collectorZip.headers.get('content-disposition')).toContain('boss-collector.zip');
+    const zipBytes = Buffer.from(await collectorZip.arrayBuffer());
+    expect(zipBytes.readUInt32LE(0)).toBe(0x04034b50);
+
+    const reportTgz = await fetch(`${base}/api/skills/packages/boss-report.tgz`);
+    expect(reportTgz.status).toBe(200);
+    expect(reportTgz.headers.get('content-type')).toContain('application/gzip');
+
+    // Unauthenticated & regular employee cannot download boss-admin package
+    expect((await fetch(`${base}/api/skills/packages/boss-admin.zip`)).status).toBe(401);
+    const staffCookies = [...staff.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+    expect((await fetch(`${base}/api/skills/packages/boss-admin.zip`, { headers: { Cookie: staffCookies } })).status).toBe(403);
+
+    // Super-admin downloads boss-admin package
+    const adminCookies = [...admin.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
+    const adminZip = await fetch(`${base}/api/skills/packages/boss-admin.zip`, { headers: { Cookie: adminCookies } });
+    expect(adminZip.status).toBe(200);
+    expect(Buffer.from(await adminZip.arrayBuffer()).readUInt32LE(0)).toBe(0x04034b50);
+
+    // Unknown package returns 404
+    expect((await fetch(`${base}/api/skills/packages/unknown.zip`)).status).toBe(404);
+  });
 });

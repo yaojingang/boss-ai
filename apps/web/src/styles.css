@@ -227,7 +227,7 @@ tr.click:hover td { background: #fafbfd; }
 .model-grade-row { display: contents; }
 .model-grade-row > span:nth-child(2) { font-size: 12px; color: var(--sub); }
 .model-grade-row > b { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 12px; }
-.model-grade-row > .input { width: 52px; justify-self: end; }
+.model-grade-row > .input { width: 64px; justify-self: end; }
 .model-projects { resize: vertical; }
 @media (max-width: 600px) {
   .value-model-page .weights .row { grid-template-columns: minmax(0, 1fr) 52px; }
@@ -248,3 +248,69 @@ tr.click:hover td { background: #fafbfd; }
 .value-model-page .toolbar{flex-wrap:wrap;gap:12px}.value-model-page .toolbar .row-actions,.panel[aria-label="价目版本配置"] .panel-head .row-actions{flex-wrap:wrap;min-width:0}
 
 .input.price-version{width:220px;max-width:100%}
+
+/* 顶栏部门与角色身份胶囊及个人账号卡片 */
+.top h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar.sm { width: 24px; height: 24px; font-size: 11px; }
+.top-identity { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 12px; border: 1px solid var(--line2); border-radius: 9px; background: #fff; color: var(--sub); font-size: 12px; cursor: pointer; transition: border-color .18s, background-color .18s; }
+.top-identity:hover, .top-identity.on { border-color: var(--blue-hover); background: var(--canvas); color: var(--ink); }
+.top-identity-dept { font-weight: 600; color: var(--ink); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.account-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+.account-item { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.account-item > span { font-size: 11.5px; color: var(--faint); }
+.account-item > strong { font-size: 13px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+@media (max-width: 800px) { .account-grid { grid-template-columns: 1fr; } }
+
+/* 日报月度累计条、分类任务日志清单与 AI 会话明细下钻 */
+.digest-date-picker { width: 146px; min-height: 34px; padding: 4px 10px; font-size: 12px; }
+.month-strip { padding: 16px 20px; display: grid; gap: 10px; background: linear-gradient(135deg, #f8faff 0%, #ffffff 70%); }
+.month-strip-main { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.month-strip-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.month-strip-title > strong { font-size: 15px; color: var(--ink); }
+.month-strip-projects { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-pending-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.task-log-head { flex-wrap: wrap; gap: 12px; }
+.task-log-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: #fafbfd; }
+.task-log-groups { display: grid; }
+.task-log-group { border-bottom: 1px solid var(--line); }
+.task-log-group:last-child { border-bottom: 0; }
+.task-log-group-head { width: 100%; border: 0; background: #fafbfd; padding: 12px 24px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; cursor: pointer; font: inherit; color: var(--ink); text-align: left; }
+.task-log-group-head:hover { background: #f2f5fb; }
+.task-log-group-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-log-caret { color: var(--sub); width: 14px; display: inline-block; }
+.task-log-group-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; font-size: 12px; }
+.task-log-group-score { color: var(--ink); }
+.task-log-group-score b { color: var(--blue); font-size: 13px; }
+.task-log-items { display: grid; }
+.task-log-item { border-top: 1px solid var(--line); }
+.task-log-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 12px 24px; }
+.task-log-row:hover { background: #fcfdff; }
+.task-log-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1; }
+.task-status-btn { border: 0; cursor: pointer; font-family: inherit; }
+.task-log-body { min-width: 0; flex: 1; display: grid; gap: 4px; }
+.task-log-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.task-log-sub { font-size: 12px; line-height: 1.5; }
+.task-log-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; font-size: 12px; }
+.task-log-score { display: inline-flex; align-items: center; gap: 6px; }
+.task-log-score.is-excluded { opacity: .65; }
+.task-log-expand { padding: 12px 24px 16px 46px; background: var(--canvas); border-top: 1px dashed var(--line); }
+.task-session-box { display: grid; gap: 12px; font-size: 12px; }
+.task-detail-label { font-weight: 600; color: var(--ink); font-size: 12px; }
+.task-dim-section { display: grid; gap: 8px; }
+.task-dim-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.task-dim-item { display: grid; gap: 4px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.task-dim-head { display: flex; justify-content: space-between; gap: 6px; font-size: 11.5px; color: var(--sub); }
+.task-dim-head b { color: var(--ink); }
+.task-session-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.task-session-row { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 6px; }
+.task-session-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.task-session-text { display: grid; gap: 4px; color: var(--ink); line-height: 1.55; overflow-wrap: anywhere; }
+.month-picker-input { width: 138px; min-height: 34px; padding: 4px 10px; font-size: 12px; }
+@media (max-width: 900px) {
+  .task-dim-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-log-toolbar, .task-log-group-head, .task-log-row { padding-left: 16px; padding-right: 16px; }
+  .task-log-row { flex-direction: column; }
+  .task-log-right { justify-content: flex-start; }
+  .task-log-expand { padding: 12px 16px 16px; }
+}

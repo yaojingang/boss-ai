@@ -5,6 +5,7 @@ import type { ApiKeyIdentity } from '../../authn/src/api-keys.js';
 import type { Actor } from '../../authz/src/index.js';
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
 import { EvidenceService } from '../../work/src/evidence.js';
+import { emptyUsageToolCounts } from '../../contracts/src/collector.js';
 import { SystemUsageService } from '../src/system-usage.js';
 import { UsageService } from '../src/usage.js';
 import { DashboardService } from '../../analytics/src/dashboard.js';
@@ -35,7 +36,7 @@ it('records one business call into real pricing, scoped reports and the correct 
   expect(usage.totals).toMatchObject({ total: 1_000_000, cost: 1500, sessions: 1 });
   expect(usage.daily.find(day => day.date === '2026-11-12')?.cost).toBe(1500);
   const dashboard = await new DashboardService(db.runtime, now).summary(actor, { days: 7 });
-  expect(dashboard.members[0]!.tools).toEqual({ codex: 0, claude_code: 0, api: 1_000_000 });
+  expect(dashboard.members[0]!.tools).toEqual({ ...emptyUsageToolCounts(), codex: 0, claude_code: 0, api: 1_000_000 });
   expect(dashboard.daily.find(day => day.date === '2026-11-12')).toMatchObject({ api: 1_000_000, claudeCode: 0, codex: 0 });
   expect((await new DashboardService(db.runtime, now).hourly(actor, { days: 7 })).hours.find(hour => hour.total > 0)).toMatchObject({ api: 1_000_000, claudeCode: 0 });
   const pipeline = new DigestPipeline(db.runtime, null, { now }); await pipeline.run(org, staff, '2026-11-12');

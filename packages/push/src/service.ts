@@ -3,6 +3,7 @@ import { safeCostNumber } from '../../contracts/src/pricing.js';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { visibleMembers } from '../../analytics/src/dashboard.js';
+import { buildAdminUrl } from '../../contracts/src/site.js';
 import { computeAttention } from '../../analytics/src/overview.js';
 import { reachFor, type Actor } from '../../authz/src/index.js';
 import { localTime } from '../../contracts/src/attention.js';
@@ -11,7 +12,7 @@ import { assertUuid, withConnectionTransaction, withOrgTransaction, type Connect
 import { fail } from '../../iam/src/errors.js';
 import { budgetAlertCard, teamDigestCard, testCard, type FeishuCard, type TeamSummary } from './cards.js';
 import type { SendResult } from './feishu.js';
-import type { MemberBindings, MemberDigestService } from './member-digests.js';
+import { subtractWorkdays, type MemberBindings, type MemberDigestService } from './member-digests.js';
 import type { WeeklyReviewService } from './weekly-review.js';
 import { readPushSchedule, type PushSchedule } from './rules.js';
 
@@ -19,7 +20,7 @@ export interface PushChannel {
   send(card: unknown, context?: { readonly id: string; readonly recipient: string }): Promise<SendResult>;
 }
 
-export type RuleKind = 'member_digest' | 'team_digest' | 'weekly_review' | 'budget_alert';
+export type RuleKind = 'member_digest' | 'team_digest' | 'weekly_review' | 'budget_alert' | 'collector_offline';
 type OutboxKind = RuleKind | 'test';
 
 export interface RuleView {
@@ -59,7 +60,7 @@ export interface PushView {
 }
 
 export const MAX_ATTEMPTS = 5;
-const RULE_ORDER: readonly RuleKind[] = ['member_digest', 'team_digest', 'weekly_review', 'budget_alert'];
+const RULE_ORDER: readonly RuleKind[] = ['member_digest', 'team_digest', 'weekly_review', 'budget_alert', 'collector_offline'];
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 const canManage = (actor: Actor) => reachFor(actor, 'boss.push.manage').kind === 'org';
@@ -79,8 +80,8 @@ export async function teamSummary(client: PoolClient, date: string, timezone: st
   const usage = new Map((await client.query<{ member_id: string; tokens: string; cost: string;sample:boolean;configured:boolean }>(
     `SELECT member_id, sum(input + output + cache_read + cache_write)::text AS tokens, sum(cost_minor)::text AS cost,bool_or(price_sample) AS sample,bool_or(NOT price_sample) AS configured
        FROM boss.usage_daily WHERE local_date = $1::date AND member_id = ANY($2::uuid[]) GROUP BY member_id`, [date, ids])).rows.map(row => [row.member_id, row]));
-  const tasks = (await client.query<{ member_id: string; score: number | null; grade_bands: GradeBands | null }>(
-    `SELECT t.member_id, coalesce(a.reviewed_score, a.score) AS score, a.grade_bands
+  const tasks = (await client.query<{ member_id: string; status: string; type: string | null; score: number | null; grade_bands: GradeBands | null }>(
+    `SELECT t.member_id, t.status, t.type, coalesce(a.reviewed_score, a.score) AS score, a.grade_bands
        FROM boss.tasks t JOIN boss.members m ON m.org_id = t.org_id AND m.id = t.member_id AND m.status = 'active'
        LEFT JOIN boss.value_assessments a ON a.task_id = t.id
       WHERE t.local_date = $1::date AND NOT t.private AND t.member_id = ANY($2::uuid[])`, [date, ids])).rows;
@@ -90,28 +91,34 @@ export async function teamSummary(client: PoolClient, date: string, timezone: st
     else grades[gradeOf(task.score, task.grade_bands ?? undefined)] += 1;
   }
   const average = (scores: number[]) => (scores.length ? Math.round(scores.reduce((sum, value) => sum + value, 0) / scores.length) : null);
+  const isWorkDone = (task: { status: string; type: string | null }) => task.status === 'done' && task.type !== '个人与行政';
   const rows = members.map(member => {
     const own = tasks.filter(task => task.member_id === member.id);
+    const workDone = own.filter(isWorkDone);
+    const scoreSum = workDone.reduce((sum, task) => sum + (task.score ?? 0), 0);
     return {
       name: member.name, tokens: Number(usage.get(member.id)?.tokens ?? 0), cost: safeCostNumber(usage.get(member.id)?.cost ?? 0),
-      tasks: own.length, average: average(own.flatMap(task => (task.score === null ? [] : [task.score]))),
+      tasks: own.length, doneTasks: workDone.length, scoreSum,
+      average: average(workDone.flatMap(task => (task.score === null ? [] : [task.score]))),
     };
   }).filter(row => row.tokens > 0 || row.tasks > 0)
-    .sort((a, b) => (b.average ?? -1) - (a.average ?? -1) || b.cost - a.cost || a.name.localeCompare(b.name));
+    .sort((a, b) => b.scoreSum - a.scoreSum || (b.average ?? -1) - (a.average ?? -1) || b.cost - a.cost || a.name.localeCompare(b.name));
   const { attention } = await computeAttention(client, { members, date, timezone, now, viewerId: null,gateway });
   const sample=!usage.size||[...usage.values()].some(row=>row.sample);const configured=[...usage.values()].some(row=>row.configured);
+  const allWorkDone = tasks.filter(isWorkDone);
   return {
     pricing:{sample,...(sample&&configured?{mixed:true}:{})},
     date, timezone, attention, grades, members: rows,
     totals: {
       tokens: rows.reduce((sum, row) => sum + row.tokens, 0), cost: safeCostNumber(rows.reduce((sum, row) => sum + row.cost, 0)),
-      tasks: tasks.length, average: average(tasks.flatMap(task => (task.score === null ? [] : [task.score]))),
+      tasks: tasks.length, doneTasks: allWorkDone.length, scoreSum: allWorkDone.reduce((sum, task) => sum + (task.score ?? 0), 0),
+      average: average(allWorkDone.flatMap(task => (task.score === null ? [] : [task.score]))),
     },
   };
 }
 
 async function timezoneOf(client: PoolClient, orgId: string): Promise<string> {
-  return (await client.query<{ timezone: string }>('SELECT timezone FROM boss.orgs WHERE id = $1', [orgId])).rows[0]!.timezone;
+  return (await client.query<{ timezone: string }>('SELECT timezone FROM boss.orgs WHERE id = $1', [orgId])).rows[0]?.timezone ?? 'Asia/Shanghai';
 }
 
 async function enqueue(client: PoolClient, orgId: string, now: Date, item: { kind: OutboxKind; key: string; title: string; card: FeishuCard; createdBy?: string }): Promise<string | null> {
@@ -150,6 +157,8 @@ export async function deliverDue(pool: ConnectionPool, orgId: string, channel: P
     for (; delivered < 10; delivered += 1) {
       // 显式物化候选行，防止带锁的 LIMIT 子查询被执行计划重复扫描而认领多条。
       const claimed = await withOrgTransaction(scopedPool, { orgId }, async ({ client }) => {
+        const orgTimezone = privateChannel ? await timezoneOf(client, orgId) : 'Asia/Shanghai';
+        const offlineCutoff = subtractWorkdays(now, 2, orgTimezone);
         const rows = (await client.query<{ id: string; payload: unknown; attempts: number; recipient: string | null }>(
     `WITH candidate AS MATERIALIZED (
         SELECT o.id FROM boss.push_outbox o
@@ -157,15 +166,26 @@ export async function deliverDue(pool: ConnectionPool, orgId: string, channel: P
            AND (o.kind = 'test' OR EXISTS (
              SELECT 1 FROM boss.push_rules r WHERE r.kind = o.kind AND r.channel = o.channel AND r.enabled
            ))
-           AND ($3 = 'feishu_group' OR ($3 = 'feishu_dm' AND o.recipient_app_id = $4 AND EXISTS (
-             SELECT 1 FROM boss.members m
-               JOIN boss.member_channels c ON c.org_id = m.org_id AND c.member_id = m.id AND c.channel = 'feishu_dm'
-               JOIN boss.daily_digests d ON d.org_id = m.org_id AND d.member_id = m.id AND d.status = 'draft'
-               JOIN boss.orgs g ON g.id = m.org_id
-              WHERE m.id = o.recipient_member_id AND m.status = 'active' AND m.kind = 'human'
-                AND c.app_id = $4 AND c.external_user_id = o.recipient AND c.verified_at IS NOT NULL AND lower(c.email) = lower(m.email)
-                AND d.local_date = ($1::timestamptz AT TIME ZONE g.timezone)::date
-                AND o.dedupe_key = 'member_digest:' || d.local_date::text || ':' || m.id::text
+           AND ($3 = 'feishu_group' OR ($3 = 'feishu_dm' AND o.recipient_app_id = $4 AND (
+             (o.kind = 'member_digest' AND EXISTS (
+               SELECT 1 FROM boss.members m
+                 JOIN boss.member_channels c ON c.org_id = m.org_id AND c.member_id = m.id AND c.channel = 'feishu_dm'
+                 JOIN boss.daily_digests d ON d.org_id = m.org_id AND d.member_id = m.id AND d.status = 'draft'
+                 JOIN boss.orgs g ON g.id = m.org_id
+                WHERE m.id = o.recipient_member_id AND m.status = 'active' AND m.kind = 'human'
+                  AND c.app_id = $4 AND c.external_user_id = o.recipient AND c.verified_at IS NOT NULL AND lower(c.email) = lower(m.email)
+                  AND d.local_date = ($1::timestamptz AT TIME ZONE g.timezone)::date
+                  AND o.dedupe_key = 'member_digest:' || d.local_date::text || ':' || m.id::text
+             ))
+             OR (o.kind = 'collector_offline' AND EXISTS (
+               SELECT 1 FROM boss.members m
+                 JOIN boss.member_channels c ON c.org_id = m.org_id AND c.member_id = m.id AND c.channel = 'feishu_dm'
+                 JOIN boss.devices d ON d.org_id = m.org_id AND d.member_id = m.id AND d.revoked_at IS NULL
+                WHERE m.id = o.recipient_member_id AND m.status = 'active' AND m.kind = 'human'
+                  AND c.app_id = $4 AND c.external_user_id = o.recipient AND c.verified_at IS NOT NULL AND lower(c.email) = lower(m.email)
+                GROUP BY m.id
+               HAVING max(coalesce(d.heartbeat_at, d.last_seen_at, d.last_sync_at, d.created_at)) < $5
+             ))
            )) OR ($3 = 'email' AND o.kind = 'weekly_review' AND EXISTS (
              SELECT 1 FROM boss.members m
               WHERE m.id = o.recipient_member_id AND m.status = 'active' AND m.kind = 'human'
@@ -188,7 +208,7 @@ export async function deliverDue(pool: ConnectionPool, orgId: string, channel: P
       )
       UPDATE boss.push_outbox AS target SET status = 'unknown', attempts = target.attempts + 1, last_error = '发送中'
         FROM candidate WHERE target.id = candidate.id
-      RETURNING target.id, target.payload, target.attempts, target.recipient`, [now, only ?? null, weeklyReview ? 'email' : privateChannel ? 'feishu_dm' : 'feishu_group', privateChannel?.appId ?? null])).rows;
+      RETURNING target.id, target.payload, target.attempts, target.recipient`, [now, only ?? null, weeklyReview ? 'email' : privateChannel ? 'feishu_dm' : 'feishu_group', privateChannel?.appId ?? null, offlineCutoff])).rows;
         if (rows[0] && (privateChannel || weeklyReview)) {
           const fresh = privateChannel ? await privateChannel.refresh(client, rows[0].id, now) : await weeklyReview!.refresh(client, rows[0].id);
           rows[0].payload = fresh.card;
@@ -240,8 +260,9 @@ async function takeDeliveryLock(client: PoolClient, orgId: string): Promise<bool
  * 每分钟一轮：到点的团队汇总（前一天）与超阈值的预算告警写入发件箱，再发送到期消息。
  * 渠道未接通时不写入发件箱，避免接通后补发积压的旧消息。
  */
-export async function runPushCycle(pool: ConnectionPool, channel: PushChannel | null, appUrl: string | null, now: Date = new Date(), memberDigests?: MemberDigestService | null, weeklyReview?: WeeklyReviewService | null,gateway?:GatewayAttentionPort): Promise<{ queued: number; delivered: number }> {
+export async function runPushCycle(pool: ConnectionPool, channel: PushChannel | null, appUrl: string | null, now: Date = new Date(), memberDigests?: MemberDigestService | null, weeklyReview?: WeeklyReviewService | null, gateway?: GatewayAttentionPort, adminPath?: () => Promise<string>): Promise<{ queued: number; delivered: number }> {
   if (!channel && !memberDigests && !weeklyReview) return { queued: 0, delivered: 0 };
+  const siteUrl = appUrl ? buildAdminUrl(appUrl, adminPath ? await adminPath() : '/', '') : null;
   const orgs = await withConnectionTransaction(pool, async client =>
     (await client.query<{ id: string; timezone: string }>('SELECT id, timezone FROM boss_meta.org_schedules()')).rows);
   let queued = 0;
@@ -259,7 +280,7 @@ export async function runPushCycle(pool: ConnectionPool, channel: PushChannel | 
         if (!exists) {
           const summary = await teamSummary(client, clock.yesterday, org.timezone, now,undefined,gateway);
           if (summary.members.length) {
-            const card = teamDigestCard(summary, appUrl ? `${appUrl}/overview` : null);
+            const card = teamDigestCard(summary, siteUrl ? `${siteUrl}/overview` : null);
             if (await enqueue(client, org.id, now, { kind: 'team_digest', key, title: card.header.title.content, card })) count += 1;
           }
         }
@@ -271,17 +292,19 @@ export async function runPushCycle(pool: ConnectionPool, channel: PushChannel | 
           `SELECT m.id, m.name, sum(u.cost_minor)::text AS cost,bool_or(u.price_sample) AS sample,bool_or(NOT u.price_sample) AS configured FROM boss.usage_daily u JOIN boss.members m ON m.id = u.member_id
             WHERE u.local_date = $1::date AND m.status = 'active' GROUP BY m.id, m.name HAVING sum(u.cost_minor) > $2`, [clock.date, limit])).rows;
         for (const member of over) {
-          const card = budgetAlertCard({ name: member.name, date: clock.date, cost: safeCostNumber(member.cost), limit: safeCostNumber(limit),pricing:{sample:member.sample,...(member.sample&&member.configured?{mixed:true}:{})} }, appUrl ? `${appUrl}/dashboard` : null);
+          const card = budgetAlertCard({ name: member.name, date: clock.date, cost: safeCostNumber(member.cost), limit: safeCostNumber(limit),pricing:{sample:member.sample,...(member.sample&&member.configured?{mixed:true}:{})} }, siteUrl ? `${siteUrl}/dashboard` : null);
           if (await enqueue(client, org.id, now, { kind: 'budget_alert', key: `budget_alert:${clock.date}:${member.id}`, title: card.header.title.content, card })) count += 1;
         }
       }
       return count;
     });
-    if (memberDigests) queued += await withOrgTransaction(pool, { orgId: org.id }, ({ client }) => memberDigests.enqueue(client, org.id, now, appUrl));
+    if (memberDigests) queued += await withOrgTransaction(pool, { orgId: org.id }, async ({ client }) => (
+      await memberDigests.enqueue(client, org.id, now, siteUrl) + await memberDigests.enqueueCollectorOffline(client, org.id, now, siteUrl)
+    ));
     if (weeklyReview) queued += await withOrgTransaction(pool, { orgId: org.id }, ({ client }) => weeklyReview.enqueue(client, org.id, now));
     if (channel) delivered += await deliverDue(pool, org.id, channel, now);
     if (memberDigests) delivered += await deliverDue(pool, org.id, memberDigests.app, now, undefined, {
-      appId: memberDigests.app.appId, refresh: (client, id, at) => memberDigests.refresh(client, id, at, appUrl),
+      appId: memberDigests.app.appId, refresh: (client, id, at) => memberDigests.refresh(client, id, at, siteUrl),
     });
     if (weeklyReview) delivered += await deliverDue(pool, org.id, weeklyReview.mail, now, undefined, undefined, weeklyReview);
   }
@@ -299,6 +322,7 @@ export class PushService {
     private readonly weeklyReview: WeeklyReviewService | null = null,
     private readonly gateway?:GatewayAttentionPort,
     private readonly modelQuota?: (client: PoolClient, orgId: string) => Promise<ModelQuota>,
+    private readonly adminPath?: () => Promise<string>,
   ) {}
 
   async schedule(client: PoolClient, memberId: string): Promise<PushSchedule> {
@@ -369,10 +393,11 @@ export class PushService {
   async sendTest(actor: Actor): Promise<OutboxView> {
     if (!canManage(actor)) throw fail('FORBIDDEN');
     if (!this.channel) throw fail('CHANNEL_NOT_CONFIGURED');
+    const siteUrl = this.appUrl ? buildAdminUrl(this.appUrl, this.adminPath ? await this.adminPath() : '/', '') : null;
     const id = await withOrgTransaction(this.pool, actor, async ({ client }) => {
       const timezone = await timezoneOf(client, actor.orgId);
       const name = (await client.query<{ name: string }>('SELECT name FROM boss.members WHERE id = $1', [actor.memberId])).rows[0]!.name;
-      const card = testCard(name, localTime(this.now().toISOString(), timezone), this.appUrl);
+      const card = testCard(name, localTime(this.now().toISOString(), timezone), siteUrl);
       await audit(client, actor, 'push.test.sent', {});
       return (await enqueue(client, actor.orgId, this.now(), { kind: 'test', key: `test:${randomUUID()}`, title: card.header.title.content, card, createdBy: actor.memberId }))!;
     });
@@ -396,8 +421,9 @@ export class PushService {
       await audit(client, actor, 'push.outbox.retried', { id });
       return { privateTarget, emailTarget };
     });
+    const siteUrl = this.appUrl ? buildAdminUrl(this.appUrl, this.adminPath ? await this.adminPath() : '/', '') : null;
     await deliverDue(this.pool, actor.orgId, target.privateTarget?.app ?? target.emailTarget?.mail ?? this.channel!, this.now(), id, target.privateTarget ? {
-      appId: target.privateTarget.app.appId, refresh: (client, outboxId, at) => target.privateTarget!.refresh(client, outboxId, at, this.appUrl),
+      appId: target.privateTarget.app.appId, refresh: (client, outboxId, at) => target.privateTarget!.refresh(client, outboxId, at, siteUrl),
     } : undefined, target.emailTarget ?? undefined);
     return this.outboxItem(actor, id);
   }

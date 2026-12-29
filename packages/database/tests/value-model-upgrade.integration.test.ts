@@ -24,7 +24,7 @@ it('upgrades the existing ten migrations without renumbering or rewriting data',
     expect(await applyMigrations(owner, migrations.slice(0, 14))).toEqual(['0014_reassessment_reviews']);
     expect((await owner.query('SELECT id, checksum FROM boss_meta.schema_migrations ORDER BY id LIMIT 13')).rows).toEqual(previousThirteen);
     expect((await owner.query('SELECT from_score, to_score, legacy FROM boss.assessment_reviews WHERE task_id = $1', [task])).rows).toEqual([{ from_score: null, to_score: 85, legacy: true }]);
-    expect(await applyMigrations(owner, migrations)).toEqual(['0015_skills_reports','0016_price_books','0017_liekan_integration','0018_system_usage','0019_collector_diagnostics','0020_llm_request_ids','0021_feishu_card_receipts','0022_okr_management']);
+    expect(await applyMigrations(owner, migrations)).toEqual(['0015_skills_reports','0016_price_books','0017_liekan_integration','0018_system_usage','0019_collector_diagnostics','0020_llm_request_ids','0021_feishu_card_receipts','0022_okr_management','0023_site_settings','0024_admin_cli_tokens','0025_web_releases','0026_web_releases_v2','0027_collector_policy_heartbeat','0028_multi_tool_collectors','0029_ai_workbenches','0030_permanent_admin_cli_tokens','0031_admin_username','0032_session_summaries_and_llm_settings','0033_task_monthly_indexes']);
     await expect(owner.query('DELETE FROM boss.tasks WHERE id=$1',[task])).rejects.toMatchObject({code:'23001',constraint:'assessment_reviews_org_id_task_id_fkey'});
     expect((await owner.query('SELECT reviewed_score FROM boss.value_assessments WHERE task_id=$1',[task])).rows).toEqual([{reviewed_score:85}]);
     expect(await applyMigrations(owner, migrations)).toEqual([]);

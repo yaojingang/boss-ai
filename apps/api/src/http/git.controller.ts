@@ -15,9 +15,9 @@ export function createGitControllers({git,evidence,request}:{git:GitWebhookServi
   @Controller('api/sources')
   class EvidenceController{
     @Get(':source/artifacts')
-    async list(@Req() req:HttpRequest,@Param('source') source:string){const {actor}=await request.require(req);return evidence.list(actor,source,parse(artifactQuerySchema,req.query));}
+    async list(@Req() req:HttpRequest,@Param('source') source:string){const {actor}=await request.require(req,{scope:'admin:data:read'});return evidence.list(actor,source,parse(artifactQuerySchema,req.query));}
     @Post(':source/artifacts/:id/claim') @HttpCode(204)
-    async claim(@Req() req:HttpRequest,@Param('source') source:string,@Param('id') id:string,@Body() body:unknown){const {actor}=await request.require(req,{csrf:true});await evidence.claim(actor,source,id,parse(claimArtifactSchema,body).memberId);}
+    async claim(@Req() req:HttpRequest,@Param('source') source:string,@Param('id') id:string,@Body() body:unknown){const {actor}=await request.require(req,{csrf:true,scope:'admin:members:write'});await evidence.claim(actor,source,id,parse(claimArtifactSchema,body).memberId);}
   }
   return [GitController,EvidenceController];
 }

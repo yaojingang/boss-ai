@@ -7,7 +7,7 @@ import { OkrForm, okrError, type OkrFormSpec } from './okr-forms.js';
 import { OkrGantt } from './okr-gantt.js';
 import { Action, Breadcrumb, DependencyHint, Empty, Health, History, LEVEL, Metrics, Owner, Progress, Status, Tabs, TASK_STATUS, canCreateProjectFor, canChangeTask, projectOpen, departmentName, mean, memberName, overdue, percent, shortDate, type Module } from './okr-shared.js';
 import './okr.css';
-export function OkrMobileNavigation() { const [query] = useSearchParams(); const period = query.get('period'); return <nav className="okr-mobile-nav" aria-label="目标管理导航">{[['/okr', 'OKR 管理'], ['/projects', '关键项目'], ['/key-tasks', '关键任务']].map(([path, label]) => <NavLink key={path} to={period ? `${path}?period=${encodeURIComponent(period)}` : path!} className={({ isActive }) => isActive ? 'on' : ''}>{label}</NavLink>)}</nav>; }
+export function OkrMobileNavigation() { const [query] = useSearchParams(); const period = query.get('period'); return <nav className="okr-mobile-nav" aria-label="目标管理导航">{[['/okr', 'OKR管理'], ['/projects', '关键项目'], ['/key-tasks', '关键任务']].map(([path, label]) => <NavLink key={path} to={period ? `${path}?period=${encodeURIComponent(period)}` : path!} className={({ isActive }) => isActive ? 'on' : ''}>{label}</NavLink>)}</nav>; }
 function quarters(period: string) { const year = Number(period.slice(0, 4)), quarter = Number(period.slice(-1)); return [-2, -1, 0, 1, 2].map(offset => { const n = year * 4 + quarter - 1 + offset; return `${Math.floor(n / 4)} Q${n % 4 + 1}`; }); }
 function formIsVisible(spec: OkrFormSpec, s: OkrSnapshot): boolean {
     if (spec.objectiveId && !s.objectives.some(o=>o.id===spec.objectiveId)) return false;

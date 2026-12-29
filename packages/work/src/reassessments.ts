@@ -56,7 +56,7 @@ export class ReassessmentService {
         const groups = new Map<string, ReassessmentTarget[]>();
         for (const row of rows) {
           const key = row.member_id + ':' + row.date; const batches = groups.get(key) ?? [];
-          if (!batches.length || batches.at(-1)!.taskIds.length === 60) batches.push({ memberId: row.member_id, date: row.date, taskIds: [] });
+          if (!batches.length || batches.at(-1)!.taskIds.length === 40) batches.push({ memberId: row.member_id, date: row.date, taskIds: [] });
           (batches.at(-1)!.taskIds as string[]).push(row.id); groups.set(key, batches);
         }
         const model: ValueModel = { version: active.version, weights: active.weights, gradeBands: active.gradeBands, focusProjects: active.focusProjects };

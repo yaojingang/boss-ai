@@ -1,13 +1,16 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import type { SyncedCustomWorkbench } from '../../../packages/contracts/src/collector.js';
+import { discoverCustomWorkbench, discoverExtendedProviders, discoverForBuiltinTool } from './providers.js';
 
 export interface FileGroup {
   /** 稳定键：工具 + 会话文件名，用于增量判断。 */
   readonly key: string;
-  readonly tool: 'claude_code' | 'codex';
+  readonly tool: string;
   readonly files: readonly string[];
   /** 文件大小与修改时间组成的签名，变化后重新解析整组。 */
   readonly signature: string;
+  readonly custom?: SyncedCustomWorkbench | undefined;
 }
 
 const signatureOf = (files: readonly string[]) =>
@@ -75,4 +78,31 @@ export function discoverCodex(home: string, since: Date, until: Date = new Date(
     }
   }
   return result.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** 扫描本机支持的全部 Top 20 AI 工作台与管理员新增自定义工作台会话日志。 */
+export function discoverAll(
+  home: string,
+  since: Date,
+  until: Date = new Date(),
+  customWorkbenches: readonly SyncedCustomWorkbench[] = [],
+): FileGroup[] {
+  return [
+    ...discoverClaude(home, since),
+    ...discoverCodex(home, since, until),
+    ...discoverExtendedProviders(home, since, customWorkbenches),
+  ];
+}
+
+/** 仅扫描单个指定工作台（供管理员后台“测试日志获取”只读探测使用）。 */
+export function discoverSingleWorkbench(
+  home: string,
+  target: { readonly key: string; readonly builtin: boolean; readonly custom?: SyncedCustomWorkbench | undefined },
+  since: Date,
+  until: Date = new Date(),
+): FileGroup[] {
+  if (!target.builtin && target.custom) return discoverCustomWorkbench(home, target.custom, since);
+  if (target.key === 'claude_code') return discoverClaude(home, since);
+  if (target.key === 'codex') return discoverCodex(home, since, until);
+  return discoverForBuiltinTool(home, target.key, since);
 }

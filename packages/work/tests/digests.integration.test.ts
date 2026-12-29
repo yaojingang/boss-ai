@@ -252,4 +252,86 @@ describe('review and ledger', () => {
     expect((await digests.ledger(await actor(ids.staff), { days: 7 })).items).toHaveLength(2);
     expect((await digests.ledger(await actor(ids.outsider), { days: 7 })).items).toEqual([]);
   });
+
+  it('aligns monthly work score totals between self and boss, enforces confirmed edit lock, and audits session drill-down', async () => {
+    const staff = await actor(ids.staff);
+    const lead = await actor(ids.lead);
+    const boss = await actor(ids.boss);
+    const outsider = await actor(ids.outsider);
+
+    // 确认日报后：不允许修改状态/标题，但允许本人随时标记私人事务
+    const sharedTask = (await digests.view(staff, { date: DATE })).tasks.find(t => t.project === 'boss-ai')!;
+    const privateTask = (await digests.view(staff, { date: DATE })).tasks.find(t => t.project === 'personal')!;
+    expect(await code(digests.editTask(staff, sharedTask.id, { status: 'doing' }))).toBe('DIGEST_CONFIRMED');
+    expect(await code(digests.editTask(staff, privateTask.id, { private: true }))).toBe('OK');
+
+    // 再写 1 条同月未完成任务与 1 条「个人与行政」任务，检验月度工作总分口径在本人与老板视图下 100% 一致
+    await database.owner.query(
+      `WITH ins AS (
+        INSERT INTO boss.tasks (org_id, member_id, local_date, group_key, title, project, type, status, tokens, cost_minor, started_at, ended_at)
+        VALUES ($1, $2, '2026-11-05', 'doing-1', '进行中调研', 'boss-ai', '研发效率', 'doing', 100, 10, now(), now()),
+               ($1, $2, '2026-11-05', 'admin-1', '报销单据', 'admin', '个人与行政', 'done', 50, 5, now(), now())
+        RETURNING id, group_key
+      )
+      INSERT INTO boss.value_assessments (task_id, org_id, model_version, dimensions, score, grade, reason)
+      SELECT id, $1, 'v1', '{}', CASE WHEN group_key = 'doing-1' THEN 80 ELSE 30 END, 'B', '依据' FROM ins`,
+      [orgId, ids.staff]);
+
+    try {
+      const selfView = await digests.view(staff, { date: DATE });
+      const bossView = await digests.view(boss, { memberId: ids.staff, date: DATE });
+      // 本人与老板看到的本月工作完成数与月度工作总分必须完全一致（均排除 private、doing、个人与行政）
+      expect(selfView.monthSummary.month).toBe('2026-11');
+      expect(selfView.monthSummary.doneCount).toBe(1);
+      expect(selfView.monthSummary.doneScoreSum).toBe(92);
+      expect(selfView.monthSummary.doneScoreSum10).toBe(9.2);
+      expect(selfView.monthSummary.doneCount).toBe(bossView.monthSummary.doneCount);
+      expect(selfView.monthSummary.doneScoreSum).toBe(bossView.monthSummary.doneScoreSum);
+      expect(selfView.monthSummary.privateCount).toBe(1);
+      expect(selfView.monthSummary.excludedAdminCount).toBe(1);
+
+      // 任务会话明细下钻：遵循 resolveTarget 权限模型（本人、本部门负责人/老板留审计；越范围与私人任务 404）
+      const selfSessions = await digests.taskSessions(staff, sharedTask.id);
+      expect(selfSessions.promptVisible).toBe(true);
+      expect(selfSessions.items[0]?.promptSummary).toBe('写方案');
+
+      const leadSessions = await digests.taskSessions(lead, sharedTask.id);
+      expect(leadSessions.promptVisible).toBe(true);
+      expect(leadSessions.items[0]?.promptSummary).toBe('写方案');
+
+      const bossSessions = await digests.taskSessions(boss, sharedTask.id);
+      expect(bossSessions.promptVisible).toBe(true);
+      expect(bossSessions.items[0]?.promptSummary).toBe('写方案');
+      expect((await database.owner.query("SELECT 1 FROM boss.audit_events WHERE action = 'task.sessions_viewed' AND target_id = $1", [sharedTask.id])).rowCount).toBe(2);
+
+      // 越权与私人任务拒绝返回 404
+      expect(await code(digests.taskSessions(outsider, sharedTask.id))).toBe('NOT_FOUND');
+      expect(await code(digests.taskSessions(boss, privateTask.id))).toBe('NOT_FOUND');
+
+      // 跨任务关联私人会话隔离：若某会话同时关联了私人任务，管理者在公开任务下钻时不可见，但本人仍可见
+      const linkedSessionId = selfSessions.items[0]!.id;
+      await database.owner.query(
+        'INSERT INTO boss.task_sessions (org_id, task_id, session_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+        [orgId, privateTask.id, linkedSessionId]);
+      try {
+        expect((await digests.taskSessions(boss, sharedTask.id)).items).toEqual([]);
+        expect((await digests.taskSessions(staff, sharedTask.id)).items).toHaveLength(1);
+      } finally {
+        await database.owner.query('DELETE FROM boss.task_sessions WHERE task_id = $1 AND session_id = $2', [privateTask.id, linkedSessionId]);
+      }
+
+      // 月度台账与按成员总分汇总（筛选条件下 summary/memberTotals 与筛选口径保持一致，projects 下拉保留全量项目）
+      const monthly = await digests.ledger(boss, { month: '2026-11', status: 'done', memberKind: 'human' });
+      expect(monthly.range).toEqual({ from: '2026-11-01', to: '2026-11-09', month: '2026-11' });
+      expect(monthly.summary).toMatchObject({ doneCount: 1, doneScoreSum: 92, doneScoreSum10: 9.2 });
+      const staffRow = monthly.memberTotals.find(m => m.memberId === ids.staff)!;
+      expect(staffRow).toMatchObject({ doneCount: 1, doneScoreSum: 92, doneScoreSum10: 9.2, avgScore10: 9.2 });
+      const adminOnly = await digests.ledger(boss, { month: '2026-11', project: 'admin' });
+      expect(adminOnly.summary).toMatchObject({ count: 1, doneCount: 0, doneScoreSum: 0, excludedAdminCount: 1 });
+      expect(adminOnly.projects.map(p => p.project)).toContain('boss-ai');
+      expect(await code(digests.ledger(boss, { month: '2027-01' }))).toBe('VALIDATION');
+    } finally {
+      await database.owner.query("DELETE FROM boss.tasks WHERE member_id = $1 AND group_key IN ('doing-1', 'admin-1')", [ids.staff]);
+    }
+  });
 });

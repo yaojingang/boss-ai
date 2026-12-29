@@ -22,35 +22,35 @@ export function createPushController({ push, request }: { push: PushService; req
   class PushController {
     @Get()
     async view(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req);
+      const { actor } = await request.require(req, { scope: 'admin:data:read' });
       return push.view(actor);
     }
 
     @Put('rules/:kind')
     @HttpCode(204)
     async rule(@Req() req: HttpRequest, @Param('kind') kind: string, @Body() body: unknown) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       await push.updateRule(actor, kind, parse(ruleSchema, body));
     }
 
     @Put('budget')
     @HttpCode(204)
     async budget(@Req() req: HttpRequest, @Body() body: unknown) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       await push.setBudget(actor, parse(budgetSchema, body).limit);
     }
 
     @Post('test')
     @HttpCode(200)
     async test(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       return push.sendTest(actor);
     }
 
     @Post('outbox/:id/retry')
     @HttpCode(200)
     async retry(@Req() req: HttpRequest, @Param('id') id: string) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       if (!isUuid(id)) throw fail('NOT_FOUND');
       return push.retry(actor, id);
     }
@@ -58,7 +58,7 @@ export function createPushController({ push, request }: { push: PushService; req
     @Post('feishu/sync')
     @HttpCode(200)
     async syncMembers(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       return push.syncMembers(actor);
     }
   }

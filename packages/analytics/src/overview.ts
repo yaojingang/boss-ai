@@ -3,8 +3,9 @@ import type { Actor } from '../../authz/src/index.js';
 import type { AttentionItem } from '../../contracts/src/attention.js';
 import type { GatewayAttentionPort } from '../../contracts/src/gateway-attention.js';
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
-import { dayRange } from '../../ingest/src/scope.js';
+import { dayRange, monthRangeOfDate } from '../../ingest/src/scope.js';
 import { readPushSchedule, type PushSchedule, type PushSchedulePort } from '../../push/src/rules.js';
+import { taskStatistics } from '../../work/src/task-statistics.js';
 import { visibleMembers } from './dashboard.js';
 
 /** 采集器超过该时长未同步即提示，当天用量与日报可能不完整。 */
@@ -19,6 +20,12 @@ export interface Overview {
   readonly date: string;
   readonly push: PushSchedule;
   readonly members: readonly { readonly id: string; readonly connected: boolean; readonly lastSyncAt: string | null }[];
+  readonly monthSummary: {
+    readonly month: string;
+    readonly doneCount: number;
+    readonly doneScoreSum: number;
+    readonly members: readonly { readonly id: string; readonly doneCount: number; readonly doneScoreSum: number }[];
+  };
   /** 按 采集风险 → 成本 → 口径 → 待评估 排序。 */
   readonly attention: readonly AttentionItem[];
 }
@@ -29,16 +36,32 @@ export class OverviewService {
 
   async overview(actor: Actor): Promise<Overview> {
     return withOrgTransaction(this.pool, actor, async ({ client }) => {
+      const now = this.now();
       const timezone = (await client.query<{ timezone: string }>('SELECT timezone FROM boss.orgs WHERE id = $1', [actor.orgId])).rows[0]!.timezone;
-      const date = dayRange(this.now(), timezone, 1).to;
+      const date = dayRange(now, timezone, 1).to;
       const visible = await visibleMembers(client, actor);
-      const { attention, syncOf } = await computeAttention(client, { members: visible, date, timezone, now: this.now(), viewerId: actor.memberId,gateway:this.gateway });
+      const { attention, syncOf } = await computeAttention(client, { members: visible, date, timezone, now, viewerId: actor.memberId,gateway:this.gateway });
+      const mRange = monthRangeOfDate(now, timezone, date);
+      const mStats = await taskStatistics(client, visible.map(m => m.id), mRange.from, mRange.to, actor.memberId);
+      const mByMember = new Map(mStats.members.map(row => [row.memberId, row]));
       return {
         date,
         push: await (this.schedule ? this.schedule(client, actor.memberId) : readPushSchedule(client)),
         members: visible.map(member => ({
-          id: member.id, connected: syncOf.has(member.id), lastSyncAt: syncOf.get(member.id)?.toISOString() ?? null,
+          id: member.id,
+          connected: syncOf.has(member.id),
+          lastSyncAt: syncOf.get(member.id)?.toISOString() ?? null,
         })),
+        monthSummary: {
+          month: mRange.month,
+          doneCount: mStats.total.doneCount,
+          doneScoreSum: mStats.total.doneScoreSum,
+          members: visible.map(member => ({
+            id: member.id,
+            doneCount: mByMember.get(member.id)?.doneCount ?? 0,
+            doneScoreSum: mByMember.get(member.id)?.doneScoreSum ?? 0,
+          })),
+        },
         attention,
       };
     }, { isolationLevel: 'repeatable read', readOnly: true });

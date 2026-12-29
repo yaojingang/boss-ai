@@ -23,16 +23,23 @@ import { FeishuBot, loadFeishuBotConfig } from '../../../packages/push/src/feish
 import { PushService } from '../../../packages/push/src/service.js';
 import { SmtpChannel, loadSmtpConfig } from '../../../packages/push/src/email.js';
 import { WeeklyReviewService } from '../../../packages/push/src/weekly-review.js';
+import { AdminCliTokenCredentials } from '../../../packages/authn/src/admin-cli-tokens.js';
 import { AuthService, DEFAULT_AUTH_SETTINGS } from '../../../packages/authn/src/auth-service.js';
 import { DeviceCredentials } from '../../../packages/authn/src/devices.js';
 import { ApiKeyCredentials } from '../../../packages/authn/src/api-keys.js';
 import { SourceService } from '../../../packages/ingest/src/sources.js';
+import { AdminCliService } from '../../../packages/iam/src/admin-cli.js';
 import { MemberService } from '../../../packages/iam/src/members.js';
+import { SiteSettingsService } from '../../../packages/iam/src/site-settings.js';
+import { WebReleaseService } from '../../../packages/iam/src/web-releases.js';
 import { DeviceService } from '../../../packages/ingest/src/devices.js';
 import { IngestService } from '../../../packages/ingest/src/ingest.js';
 import { LocalSyncService } from '../../../packages/ingest/src/local-sync.js';
+import { WorkbenchService } from '../../../packages/ingest/src/workbenches.js';
 import { UsageService } from '../../../packages/ingest/src/usage.js';
 import { DigestService } from '../../../packages/work/src/digests.js';
+import { LlmSettingsService } from '../../../packages/work/src/llm-settings.js';
+import { SessionSummarizerService } from '../../../packages/work/src/session-summarizer.js';
 import { ValueModelService } from '../../../packages/work/src/value-models.js';
 import { ReassessmentService } from '../../../packages/work/src/reassessments.js';
 import { loadLlmConfig, OpenAiDigestModel } from '../../../packages/work/src/openai.js';
@@ -54,12 +61,32 @@ const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 10 });
 const authPool = new pg.Pool({ connectionString: config.authDatabaseUrl, max: 5 });
 const redis = new Redis(config.redisUrl, { lazyConnect: false, maxRetriesPerRequest: 2 });
 const auth = new AuthService(authPool, { ...DEFAULT_AUTH_SETTINGS, ...config.session });
-const members = new MemberService(pool, auth);
-const devices = new DeviceService(pool, new DeviceCredentials(authPool));
+const adminCliCredentials = new AdminCliTokenCredentials(authPool);
+const members = new MemberService(pool, auth, adminCliCredentials);
+const site = new SiteSettingsService(pool, { defaultAdminPath: config.adminPath, locked: config.adminPathLocked });
+const redisStore = {
+  put: async (key: string, value: string, ttl: number) => { await redis.set(key, value, 'EX', ttl); },
+  get: (key: string) => redis.get(key),
+  take: (key: string) => redis.getdel(key),
+};
+const webReleases = new WebReleaseService(pool, config.webLiveDir, {
+  store: redisStore,
+  site,
+  webDistDir: config.webDistDir,
+  serverAppVersion: process.env.npm_package_version ?? '0.1.0',
+  serverRevision: process.env.BOSS_REVISION ?? 'local',
+});
+const adminCli = new AdminCliService(pool, adminCliCredentials, redisStore);
+const llm = loadLlmConfig(process.env);
+const llmSettings = new LlmSettingsService(pool, {
+  encryptionSecret: process.env.BOSS_LLM_SETTINGS_SECRET || config.databaseUrl,
+  envFallback: llm,
+});
+const sessionSummarizer = new SessionSummarizerService(pool, llmSettings);
+const devices = new DeviceService(pool, new DeviceCredentials(authPool), () => new Date(), (client, orgId) => llmSettings.collectorHint(client, orgId));
 const localCollector = config.localCollectorHome ? createLocalCollectorPort({
   directory: config.localCollectorHome, port: config.port, authenticate: token => devices.authenticate(token),
 }) : null;
-const llm = loadLlmConfig(process.env);
 const feishu = loadFeishuBotConfig(process.env);
 const feishuAppConfig = loadFeishuAppConfig(process.env);
 const feishuCallbackConfig = loadFeishuCallbackConfig(process.env);
@@ -77,16 +104,21 @@ const oidc=new LiekanOidc(liekanConfig,auth,{
   put:async(key,value,ttl)=>{await redis.set(key,value,'EX',ttl);},
   take:key=>redis.getdel(key),
 });
-const pipeline = new DigestPipeline(pool, llm ? new OpenAiDigestModel(llm) : null);
-const push = new PushService(pool, feishu ? new FeishuBot(feishu) : null, process.env.BOSS_PUBLIC_URL?.replace(/\/+$/, '') || null, () => new Date(), memberDigests, weeklyReview,liekan,(client,orgId)=>pipeline.quota(client,orgId));
+const pipeline = new DigestPipeline(pool, llm ? new OpenAiDigestModel(llm) : null, { llmResolver: orgId => llmSettings.resolveForOrg(orgId) });
+const push = new PushService(pool, feishu ? new FeishuBot(feishu) : null, process.env.BOSS_PUBLIC_URL?.replace(/\/+$/, '') || null, () => new Date(), memberDigests, weeklyReview, liekan, (client, orgId) => pipeline.quota(client, orgId), () => site.getAdminPath());
 const app = await createApplication({
   okr: new OkrService(pool,{directory:readOkrDirectory,work:readOkrWork}),
-  feishuCallbacks: new FeishuCardCallbacks(pool, feishuCallbackConfig, digestCards, process.env.BOSS_PUBLIC_URL?.replace(/\/+$/, '') || null),
+  site,
+  adminCli,
+  webReleases,
+  ...(config.webDistDir ? { webDistDir: config.webDistDir } : {}),
+  feishuCallbacks: new FeishuCardCallbacks(pool, feishuCallbackConfig, digestCards, process.env.BOSS_PUBLIC_URL?.replace(/\/+$/, '') || null, () => new Date(), (client, orgId) => site.getAdminPathForClient(client, orgId)),
   trustProxy: process.env.NODE_ENV === 'production',
   probes: createReadinessProbes(pool, redis), auth, members, cookieSecure: config.cookieSecure,
   devices,
   liekan,oidc,
   localSync: new LocalSyncService(localCollector),
+  workbenches: new WorkbenchService(pool, localCollector),
   ingest: new IngestService(pool),
   usage: new UsageService(pool),
   systemUsage: new SystemUsageService(pool,{lock:lockWorkDate,request:requestWorkRefresh}), sources,
@@ -100,6 +132,8 @@ const app = await createApplication({
   overview: new OverviewService(pool,()=>new Date(),liekan,(client,memberId)=>push.schedule(client,memberId)),
   push,
   digests: new DigestService(pool, pipeline,()=>new Date(),(client,memberId)=>push.schedule(client,memberId)),
+  llmSettings,
+  sessionSummarizer,
   valueModels: new ValueModelService(pool),
   priceBooks: new PriceBookService(pool,{reprice:async(tx,scope)=>{await repriceUsage(tx,scope);await repriceTaskCosts(tx,scope);}}),
   reassessments: new ReassessmentService(pool, pipeline),

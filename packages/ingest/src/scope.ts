@@ -35,3 +35,39 @@ export function dayRange(now: Date, timezone: string, days: number): { from: str
   const dates = Array.from({ length: days }, (_, index) => new Date(base - (days - 1 - index) * 86_400_000).toISOString().slice(0, 10));
   return { from: dates[0]!, to, dates };
 }
+
+/** 组织时区下的自然月范围：历史月取整月，当前月截断至今日，未来月拒绝。 */
+export function monthRange(now: Date, timezone: string, month: string): {
+  readonly month: string;
+  readonly from: string;
+  readonly to: string;
+  readonly dates: string[];
+  readonly isCurrentMonth: boolean;
+  readonly effectiveDays: number;
+} {
+  if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    throw fail('VALIDATION', [{ path: 'month', message: 'INVALID_MONTH' }]);
+  }
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+  const currentMonth = today.slice(0, 7);
+  if (month > currentMonth) {
+    throw fail('VALIDATION', [{ path: 'month', message: 'FUTURE_MONTH' }]);
+  }
+  const year = Number(month.slice(0, 4));
+  const mon = Number(month.slice(5, 7));
+  const lastDayOfMonth = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  const from = `${month}-01`;
+  const monthEnd = `${month}-${String(lastDayOfMonth).padStart(2, '0')}`;
+  const isCurrentMonth = month === currentMonth;
+  const to = isCurrentMonth && today < monthEnd ? today : monthEnd;
+  const startMs = Date.parse(`${from}T00:00:00Z`);
+  const endMs = Date.parse(`${to}T00:00:00Z`);
+  const count = Math.floor((endMs - startMs) / 86_400_000) + 1;
+  const dates = Array.from({ length: count }, (_, index) => new Date(startMs + index * 86_400_000).toISOString().slice(0, 10));
+  return { month, from, to, dates, isCurrentMonth, effectiveDays: dates.length };
+}
+
+/** 组织时区下指定日期所在的自然月范围（截断至该月月末或组织时区今天）。 */
+export function monthRangeOfDate(now: Date, timezone: string, date: string): ReturnType<typeof monthRange> {
+  return monthRange(now, timezone, date.slice(0, 7));
+}

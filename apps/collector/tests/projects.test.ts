@@ -2,7 +2,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ProjectSettings, matchesProjects } from '../src/projects.js';
+import {
+  canonical, evaluateSessionFilter, matchesProjects, projectKeyOf, ProjectSettings, safeDisplayName,
+} from '../src/projects.js';
+import { DEFAULT_DEVICE_POLICY } from '../../../packages/contracts/src/collector.js';
 
 let root: string;
 let config: string;
@@ -87,5 +90,40 @@ describe('local project selection', () => {
     expect(() => settings.read()).toThrow(/配置/);
     writeFileSync(join(config, 'projects.json'), JSON.stringify({ mode: 'selected', directories: ['relative'] }));
     expect(() => settings.read()).toThrow(/配置/);
+  });
+
+  it('disambiguates duplicate directory names safely without exposing usernames or drive letters', () => {
+    expect(safeDisplayName('/Users/dev/work/docs', false, 'dev')).toBe('docs');
+    expect(safeDisplayName('/Users/dev/work/docs', true, 'dev')).toBe('work / docs');
+    expect(safeDisplayName('/Users/dev/docs', true, 'dev')).toBe('docs');
+    expect(safeDisplayName('C:\\Users\\dev\\clientA\\docs', true, 'dev')).toBe('clientA / docs');
+    expect(projectKeyOf('/Users/dev/work/docs')).toMatch(/^[a-f0-9]{16}$/);
+  });
+
+  it('applies three-layer local filtering (directory allowlist, exclude keywords with word boundaries, mixed-directory include keywords)', () => {
+    const mixed = join(root, 'mixed-zone');
+    mkdirSync(mixed, { recursive: true });
+    const settings = new ProjectSettings(config);
+    settings.add(project);
+    const keyMap = settings.rememberPaths([project, mixed]);
+    const mixedKey = projectKeyOf(canonical(mixed));
+    const policy = {
+      ...DEFAULT_DEVICE_POLICY,
+      excludeKeywords: ['个人简历', 'hr'],
+      mixedProjectRules: [{ projectKey: mixedKey, includeKeywords: ['客户交付', 'BOSS'] }],
+    };
+
+    // 工作目录内正常放行；英文词边界避免 hr 误伤 three
+    expect(evaluateSessionFilter({ projectPaths: [project], userText: 'fix three bugs in api' }, settings.read(), policy, keyMap)).toEqual({ allowed: true });
+    // 命中排除词（英文词边界或中文）直接本机拦截
+    expect(evaluateSessionFilter({ projectPaths: [project], userText: 'ask HR about leave' }, settings.read(), policy, keyMap)).toEqual({ allowed: false, reason: 'excluded_keyword' });
+    expect(evaluateSessionFilter({ projectPaths: [project], userText: '帮我改下个人简历' }, settings.read(), policy, keyMap)).toEqual({ allowed: false, reason: 'excluded_keyword' });
+    // 混杂目录：命中工作词放行，未命中拦截
+    expect(evaluateSessionFilter({ projectPaths: [mixed], userText: '整理本周客户交付周报' }, settings.read(), policy, keyMap)).toEqual({ allowed: true });
+    expect(evaluateSessionFilter({ projectPaths: [mixed], userText: '周末去哪里玩比较好' }, settings.read(), policy, keyMap)).toEqual({ allowed: false, reason: 'missing_include_keyword' });
+    // 全局工作词模式
+    const globalKwPolicy = { ...DEFAULT_DEVICE_POLICY, mode: 'keywords' as const, globalIncludeKeywords: ['季度复盘'] };
+    expect(evaluateSessionFilter({ projectPaths: [mixed], userText: '写一下季度复盘材料' }, settings.read(), globalKwPolicy, keyMap)).toEqual({ allowed: true });
+    expect(evaluateSessionFilter({ projectPaths: [project], userText: '今天中午吃什么' }, settings.read(), globalKwPolicy, keyMap)).toEqual({ allowed: false, reason: 'missing_include_keyword' });
   });
 });

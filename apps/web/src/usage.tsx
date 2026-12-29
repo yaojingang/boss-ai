@@ -1,4 +1,4 @@
-import { USAGE_TOOL_LABEL as TOOL_LABEL, USAGE_TOOLS, type UsageTool as Tool } from '../../../packages/contracts/src/collector.js';
+import { labelOfTool, USAGE_TOOLS } from '../../../packages/contracts/src/collector.js';
 import { costCaption,type PricePresentation } from '../../../packages/contracts/src/pricing.js';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from './api.js';
@@ -21,7 +21,7 @@ interface Overview {
   projects: { project: string; total: number }[];
 }
 interface SessionRow {
-  id: string; tool: Tool; externalId: string; parentExternalId: string | null; project: string; promptSummary: string | null;
+  id: string; tool: string; externalId: string; parentExternalId: string | null; project: string; promptSummary: string | null;
   turns: number; startedAt: string; tokens: number; cost: number;
 }
 
@@ -34,7 +34,7 @@ const SERIES = [
 ] as const;
 const LEGEND = ['cacheRead', 'input', 'output', 'cacheWrite'] as const;
 
-function query(days: 7 | 30, tool: Tool | null, extra: Record<string, string> = {}) {
+function query(days: 7 | 30, tool: string | null, extra: Record<string, string> = {}) {
   const params = new URLSearchParams({ days: String(days) });
   if (tool) params.set('tool', tool);
   for (const [key, value] of Object.entries(extra)) params.set(key, value);
@@ -44,7 +44,7 @@ function query(days: 7 | 30, tool: Tool | null, extra: Record<string, string> = 
 export function UsagePage() {
   const { me } = useAuth();
   const [days, setDays] = useState<7 | 30>(7);
-  const [tool, setTool] = useState<Tool | null>(null);
+  const [tool, setTool] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const data = useResource<Overview>(`/api/usage?${query(days, tool)}`, revision, me.member.id);
   const overview = data.data ?? null;
@@ -94,7 +94,7 @@ export function UsagePage() {
       <div className="bar">
         <div className="chips">
           {([null, ...USAGE_TOOLS] as const).map(item => (
-            <button key={item ?? 'all'} type="button" className={`chip ${tool === item ? 'on' : ''}`} onClick={() => setTool(item)}>{item ? TOOL_LABEL[item] : '全部'}</button>
+            <button key={item ?? 'all'} type="button" className={`chip ${tool === item ? 'on' : ''}`} onClick={() => setTool(item)}>{item ? labelOfTool(item) : '全部'}</button>
           ))}
         </div>
         <div className="chips">
@@ -109,7 +109,7 @@ export function UsagePage() {
 
       {refresh.error && <div className="info form-error" role="alert">{refresh.error}</div>}
       {failed && <div className="info form-error" role="alert">{data.state === 'error' ? '用量加载失败，请稍后重试' : '会话加载失败，请刷新重试'}</div>}
-      {totals && totals.total === 0 && <div className="info">还没有用量数据，请先在“AI 工作台采集”绑定设备并同步</div>}
+      {totals && totals.total === 0 && <div className="info">还没有用量数据，请先在“本机采集”绑定设备并同步</div>}
 
       {totals && price && (
         <div className="metrics" aria-busy={loading || refresh.pending}>
@@ -177,7 +177,7 @@ export function UsagePage() {
             <tbody>{sessions.items.map(row => (
               <tr key={row.id}>
                 <td className="num" style={{ whiteSpace: 'nowrap' }}>{shanghaiTime(row.startedAt)}</td>
-                <td><span className={`bd ${row.tool === 'codex' ? 'blue' : 'purple'}`}>{TOOL_LABEL[row.tool]}</span></td>
+                <td><span className={`bd ${row.tool === 'codex' ? 'blue' : 'purple'}`}>{labelOfTool(row.tool)}</span></td>
                 <td className="clip" style={{ maxWidth: 180 }}>{row.project}</td>
                 <td><div className="clip">{row.promptSummary ?? <span style={{ color: 'var(--faint)' }}>{row.parentExternalId ? '子 Agent 会话，归入父任务' : '—'}</span>}</div></td>
                 <td className="r">{row.turns || '—'}</td>

@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { digestOutputSchema, efficiencyScore, gradeOf, taskEditSchema, todoSchema, totalScore, VALUE_MODEL_V1 } from '../src/tasks.js';
+import {
+  businessMonthSchema,
+  digestOutputSchema,
+  efficiencyScore,
+  formatPoints10,
+  fromPoints10Input,
+  gradeOf,
+  isWorkScoredTask,
+  reviewPoints10Schema,
+  sumPoints10,
+  taskEditSchema,
+  todoSchema,
+  toPoints10,
+  totalScore,
+  VALUE_MODEL_V1,
+} from '../src/tasks.js';
 
 describe('value model', () => {
   it('uses the confirmed v1 weights', () => {
@@ -58,5 +73,34 @@ describe('schemas', () => {
     expect(taskEditSchema.safeParse({ type: '商机', status: 'doing' }).success).toBe(true);
     expect(taskEditSchema.safeParse({}).success).toBe(false);
     expect(taskEditSchema.safeParse({ tokens: 1 }).success).toBe(false);
+  });
+
+  it('validates natural months and converts 10-point scores without float drift', () => {
+    expect(businessMonthSchema.safeParse('2026-12').success).toBe(true);
+    expect(businessMonthSchema.safeParse('2026-01').success).toBe(true);
+    expect(businessMonthSchema.safeParse('2026-13').success).toBe(false);
+    expect(businessMonthSchema.safeParse('0000-05').success).toBe(false);
+    expect(businessMonthSchema.safeParse('2026-12-01').success).toBe(false);
+
+    expect(toPoints10(80)).toBe(8);
+    expect(toPoints10(75)).toBe(7.5);
+    expect(sumPoints10(51 + 52)).toBe(10.3);
+    expect(sumPoints10(50 * 55)).toBe(275);
+    expect(formatPoints10(80)).toBe('8');
+    expect(formatPoints10(80, { fixed: true })).toBe('8.0');
+    expect(formatPoints10(75)).toBe('7.5');
+    expect(fromPoints10Input(7.5)).toBe(75);
+    expect(fromPoints10Input(10)).toBe(100);
+
+    expect(reviewPoints10Schema.safeParse({ points: 7.5, reason: '完成核心交付' }).success).toBe(true);
+    expect(reviewPoints10Schema.safeParse({ points: 10.1, reason: '超界' }).success).toBe(false);
+    expect(reviewPoints10Schema.safeParse({ points: -0.1, reason: '负分' }).success).toBe(false);
+    expect(reviewPoints10Schema.safeParse({ points: 7.55, reason: '精度过多' }).success).toBe(false);
+
+    expect(isWorkScoredTask({ status: 'done', private: false, type: '产品能力' })).toBe(true);
+    expect(isWorkScoredTask({ status: 'done', private: false, type: null })).toBe(true);
+    expect(isWorkScoredTask({ status: 'doing', private: false, type: '产品能力' })).toBe(false);
+    expect(isWorkScoredTask({ status: 'done', private: true, type: '产品能力' })).toBe(false);
+    expect(isWorkScoredTask({ status: 'done', private: false, type: '个人与行政' })).toBe(false);
   });
 });

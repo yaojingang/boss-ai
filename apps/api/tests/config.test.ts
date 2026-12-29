@@ -6,7 +6,19 @@ const api = { ...base, BOSS_AUTH_DATABASE_URL: 'postgres://boss_auth_api:secret@
 
 describe('loadConfig', () => {
   it('applies loopback defaults', () => {
-    expect(loadConfig(base)).toEqual({ databaseUrl: base.BOSS_DATABASE_URL, redisUrl: base.BOSS_REDIS_URL, host: '127.0.0.1', port: 18600 });
+    expect(loadConfig(base)).toEqual({
+      databaseUrl: base.BOSS_DATABASE_URL,
+      redisUrl: base.BOSS_REDIS_URL,
+      host: '127.0.0.1',
+      port: 18600,
+      adminPath: '/',
+      adminPathLocked: false,
+    });
+  });
+
+  it('validates optional BOSS_ADMIN_PATH and lock setting', () => {
+    expect(loadConfig({ ...base, BOSS_ADMIN_PATH: '/ops-console/', BOSS_ADMIN_PATH_LOCKED: 'true' })).toMatchObject({ adminPath: '/ops-console', adminPathLocked: true });
+    expect(() => loadConfig({ ...base, BOSS_ADMIN_PATH: '/api/bad' })).toThrow(/BOSS_ADMIN_PATH/);
   });
 
   it('accepts an explicit loopback host and port', () => {
@@ -54,9 +66,23 @@ describe('loadApiConfig', () => {
     expect(() => loadApiConfig(base)).toThrow(/BOSS_AUTH_DATABASE_URL/);
   });
 
-  it('defaults to secure cookies, 8-hour sessions and a 30-minute idle limit', () => {
+  it('defaults to secure cookies and 400-day sliding persistent sessions in both dev and production', () => {
+    const days400 = 400 * 24 * 3600_000;
+    const hours24 = 24 * 3600_000;
     expect(loadApiConfig(api)).toMatchObject({
-      authDatabaseUrl: api.BOSS_AUTH_DATABASE_URL, cookieSecure: true, session: { absoluteMs: 8 * 3600_000, idleMs: 30 * 60_000 },
+      authDatabaseUrl: api.BOSS_AUTH_DATABASE_URL,
+      cookieSecure: true,
+      session: { absoluteMs: days400, idleMs: days400, sliding: true, renewAfterMs: hours24 },
+    });
+    const production = { ...api, NODE_ENV: 'production', BOSS_API_HOST: '0.0.0.0', BOSS_COOKIE_SECURE: 'true', BOSS_PUBLIC_URL: 'https://boss.example.com' };
+    expect(loadApiConfig(production).session).toEqual({ absoluteMs: days400, idleMs: days400, sliding: true, renewAfterMs: hours24 });
+  });
+
+  it('allows disabling persistent sessions via BOSS_SESSION_PERSISTENCE=false', () => {
+    expect(loadApiConfig({ ...api, BOSS_SESSION_PERSISTENCE: 'false' }).session).toEqual({
+      absoluteMs: 8 * 3600_000,
+      idleMs: 30 * 60_000,
+      sliding: false,
     });
   });
 
@@ -65,21 +91,34 @@ describe('loadApiConfig', () => {
     expect(loadApiConfig({ ...api, BOSS_COOKIE_SECURE: 'no' }).cookieSecure).toBe(true);
   });
 
-  it('bounds session lifetimes', () => {
-    expect(loadApiConfig({ ...api, BOSS_SESSION_HOURS: '12', BOSS_SESSION_IDLE_MINUTES: '60' }).session).toMatchObject({ absoluteMs: 12 * 3600_000, idleMs: 60 * 60_000 });
+  it('bounds explicit fixed session lifetimes when configured', () => {
+    expect(loadApiConfig({ ...api, BOSS_SESSION_HOURS: '12', BOSS_SESSION_IDLE_MINUTES: '60' }).session).toEqual({
+      absoluteMs: 12 * 3600_000,
+      idleMs: 60 * 60_000,
+      sliding: false,
+    });
     expect(() => loadApiConfig({ ...api, BOSS_SESSION_HOURS: '1000' })).toThrow(/BOSS_SESSION_HOURS/);
   });
 
   it('keeps local HTTP sign-ins for 400 days when local persistence is enabled', () => {
     const days400 = 400 * 24 * 3600_000;
-    expect(loadApiConfig({ ...api, BOSS_COOKIE_SECURE: 'false', BOSS_LOCAL_SESSION_PERSISTENCE: 'true' }).session).toEqual({ absoluteMs: days400, idleMs: days400 });
+    expect(loadApiConfig({ ...api, BOSS_COOKIE_SECURE: 'false', BOSS_LOCAL_SESSION_PERSISTENCE: 'true' }).session).toEqual({
+      absoluteMs: days400,
+      idleMs: days400,
+      sliding: true,
+      renewAfterMs: 24 * 3600_000,
+    });
   });
 
   it('refuses local persistence together with secure cookies', () => {
     expect(() => loadApiConfig({ ...api, BOSS_LOCAL_SESSION_PERSISTENCE: 'true' })).toThrow(/BOSS_LOCAL_SESSION_PERSISTENCE/);
   });
 
-  it('ignores local persistence unless it is exactly true', () => {
-    expect(loadApiConfig({ ...api, BOSS_COOKIE_SECURE: 'false', BOSS_LOCAL_SESSION_PERSISTENCE: 'yes' }).session).toEqual({ absoluteMs: 8 * 3600_000, idleMs: 30 * 60_000 });
+  it('falls back to fixed session when persistence is disabled and local persistence is not true', () => {
+    expect(loadApiConfig({ ...api, BOSS_COOKIE_SECURE: 'false', BOSS_SESSION_PERSISTENCE: 'false', BOSS_LOCAL_SESSION_PERSISTENCE: 'yes' }).session).toEqual({
+      absoluteMs: 8 * 3600_000,
+      idleMs: 30 * 60_000,
+      sliding: false,
+    });
   });
 });

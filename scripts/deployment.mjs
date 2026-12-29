@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes, X509Certificate, createPrivateKey, createPublicKey, createHash } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chownSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import https from 'node:https';
@@ -26,6 +26,9 @@ export function validateImage(value) {
 export function renderGateway(state) {
   const url = new URL(validatePublicUrl(state.publicUrl)); const slot = state.active ?? 'blue';
   if (!['blue', 'green'].includes(slot)) throw new Error('发布槽位无效');
+  const realIp = state.bind === '127.0.0.1'
+    ? '  set_real_ip_from 127.0.0.1;\n  set_real_ip_from 172.16.0.0/12;\n  set_real_ip_from 192.168.0.0/16;\n  real_ip_header X-Real-IP;\n  real_ip_recursive on;\n'
+    : '';
   return `# boss-slot ${slot}
 server { listen 80; server_name _; return 308 ${url.origin}$request_uri; }
 server {
@@ -34,7 +37,7 @@ server {
   ssl_certificate_key /etc/nginx/tls/privkey.pem;
   ssl_protocols TLSv1.2 TLSv1.3;
   client_max_body_size 2m;
-  add_header Strict-Transport-Security "max-age=31536000" always;
+${realIp}  add_header Strict-Transport-Security "max-age=31536000" always;
   add_header X-Boss-Slot ${slot} always;
   resolver 127.0.0.11 valid=5s ipv6=off;
   set $boss_api http://api_${slot}:18600;
@@ -49,13 +52,14 @@ server {
   location @limited { add_header Retry-After 60 always; add_header Strict-Transport-Security "max-age=31536000" always; return 429; }
   location = /v1/devices/pair { limit_req zone=pairing burst=3 nodelay; proxy_pass $boss_api; }
   location /v1/ { limit_req zone=collector burst=3 nodelay; proxy_pass $boss_api; }
+  location = /api/admin/web-releases { client_max_body_size 20m; proxy_pass $boss_api; }
   location ~ ^/(api|hooks)/ { proxy_pass $boss_api; }
   location ~ ^/(healthz|readyz)$ { proxy_pass $boss_api; }
-  location /assets/ { alias /srv/public/assets/; }
+  location ~ ^/assets/(.+)$ { root /srv/public; try_files /web-live/assets/$1 /assets/$1 =404; add_header Strict-Transport-Security "max-age=31536000" always; add_header X-Boss-Slot ${slot} always; add_header Cache-Control "public, max-age=31536000, immutable" always; }
   location /downloads/ { alias /srv/public/releases/${slot}/downloads/; add_header Cache-Control no-store always; add_header Strict-Transport-Security "max-age=31536000" always; }
   location /help/ { try_files $uri $uri/ =404; }
   location ~ /\\. { deny all; }
-  location / { try_files $uri /index.html; }
+  location / { proxy_pass $boss_api; }
 }
 `;
 }
@@ -101,19 +105,29 @@ export class Deployment {
       if (new URL(env.BOSS_DATABASE_URL).username !== 'boss_api' || (name === 'api' && new URL(env.BOSS_AUTH_DATABASE_URL).username !== 'boss_auth_api')) throw new Error('生产数据库必须使用受限运行时账号');
     }
   }
+  ensureWebLiveDirs() {
+    for (const name of ['web-live', 'web-live/releases', 'web-live/assets']) {
+      const dir = join(this.directory, 'public', name);
+      mkdirSync(dir, { recursive: true, mode: 0o755 });
+      // 容器内 api_blue/api_green 以 USER node (UID 1000) 运行；宿主机以 root 初始化/升级时对齐属主。
+      if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(dir, 1000, 1000);
+    }
+  }
   initialize(input) {
     const publicUrl = validatePublicUrl(input.publicUrl);
     if (existsSync(this.directory) && readdirSync(this.directory).length) throw new Error('初始化需要空部署目录');
     const cert = new X509Certificate(readFileSync(input.certificate)); const key = createPrivateKey(readFileSync(input.key));
     const url = new URL(publicUrl);
     if (!(isIP(url.hostname) ? cert.checkIP(url.hostname) : cert.checkHost(url.hostname)) || new Date(cert.validTo).getTime() <= Date.now() || !cert.publicKey.export({ type: 'spki', format: 'der' }).equals(createPublicKey(key).export({ type: 'spki', format: 'der' }))) throw new Error('HTTPS 证书、域名或私钥不匹配');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) throw new Error('首管理员邮箱无效');
+    const adminLogin = String(input.email ?? 'admin').trim() || 'admin';
+    if (!/^([^\s@]+@[^\s@]+\.[^\s@]+|[A-Za-z0-9][A-Za-z0-9._-]{2,63})$/.test(adminLogin)) throw new Error('首管理员账号无效');
     const httpPort = Number(input.httpPort ?? 80); const bind = input.bind ?? '0.0.0.0';
     if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535 || !['0.0.0.0', '127.0.0.1'].includes(bind)) throw new Error('监听地址或端口无效');
     mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     for (const name of ['tls', 'nginx', 'backups']) mkdirSync(join(this.directory, name), { mode: 0o700 });
     mkdirSync(join(this.directory, 'public/releases'), { recursive: true, mode: 0o755 });
-    for (const name of ['downloads', 'assets']) mkdirSync(join(this.directory, 'public', name), { mode: 0o755 });
+    for (const name of ['downloads', 'assets']) mkdirSync(join(this.directory, 'public', name), { recursive: true, mode: 0o755 });
+    this.ensureWebLiveDirs();
     writeFileSync(join(this.directory, 'tls/fullchain.pem'), readFileSync(input.certificate), { mode: 0o600 });
     writeFileSync(join(this.directory, 'tls/privkey.pem'), readFileSync(input.key), { mode: 0o600 });
     const owner = secret(); const api = secret(); const auth = secret(); const redis = secret(); const bootstrap = secret();
@@ -122,10 +136,10 @@ export class Deployment {
     writeFileSync(join(this.directory, 'redis.conf'), `appendonly yes\nrequirepass ${redis}\n`, { mode: 0o444 });
     writeFileSync(join(this.directory, 'bootstrap-password'), bootstrap, { mode: 0o600 });
     const base = { NODE_ENV: 'production', BOSS_API_HOST: '0.0.0.0', BOSS_API_PORT: '18600', BOSS_COOKIE_SECURE: 'true', BOSS_LOCAL_SESSION_PERSISTENCE: 'false', BOSS_PUBLIC_URL: publicUrl, BOSS_DATABASE_URL: `postgres://boss_api:${api}@postgres:5432/boss`, BOSS_REDIS_URL: `redis://:${redis}@redis:6379` };
-    writeFileSync(join(this.directory, 'api.env'), envText({ ...base, BOSS_AUTH_DATABASE_URL: `postgres://boss_auth_api:${auth}@postgres:5432/boss` }), { mode: 0o600 });
+    writeFileSync(join(this.directory, 'api.env'), envText({ ...base, BOSS_AUTH_DATABASE_URL: `postgres://boss_auth_api:${auth}@postgres:5432/boss`, BOSS_WEB_LIVE_DIR: '/srv/web-live' }), { mode: 0o600 });
     writeFileSync(join(this.directory, 'worker.env'), envText(base), { mode: 0o600 });
     writeFileSync(join(this.directory, 'owner.env'), envText({ NODE_ENV: 'production', BOSS_MIGRATION_DATABASE_URL: `postgres://boss_migration_owner:${owner}@postgres:5432/boss`, BOSS_RUNTIME_DB_PASSWORD: api, BOSS_AUTH_DB_PASSWORD: auth, BOSS_BOOTSTRAP_PASSWORD: bootstrap }), { mode: 0o600 });
-    const state = { version: 1, id: randomBytes(6).toString('hex'), publicUrl, bind, httpPort, active: null, previous: null, images: {}, admin: { org: input.org ?? '猎看科技', name: input.name ?? '管理员', email: input.email } };
+    const state = { version: 1, id: randomBytes(6).toString('hex'), publicUrl, bind, httpPort, active: null, previous: null, images: {}, admin: { org: input.org ?? '猎看科技', name: input.name ?? '管理员', email: adminLogin } };
     this.save(state); atomic(join(this.directory, 'nginx/default.conf'), renderGateway(state), 0o644);
     return state;
   }
@@ -220,6 +234,9 @@ export class Deployment {
     }
     const slot = rollbackSlot ?? (before.active === 'blue' ? 'green' : 'blue');
     this.save({ ...before, pending: { from: before.active, to: slot, image } });
+    const pointerPath = join(this.directory, 'public/web-live/current.json');
+    let previousWebLivePointer = null;
+    let resetWebLive = false;
     try {
       this.log('Starting persistent database and Redis');
       this.compose(['up', '-d', '--wait', 'postgres', 'redis'], before, image, slot);
@@ -230,18 +247,34 @@ export class Deployment {
         if (count === '0') this.compose(['run', '--rm', '-T', 'migrate', 'npm', 'run', 'ops', '--', 'auth:bootstrap', '--org', before.admin.org, '--name', before.admin.name, '--email', before.admin.email], before, image, slot);
       }
       this.extract(image, slot);
+      this.ensureWebLiveDirs();
       this.compose(['up', '-d', '--no-deps', 'api_' + slot], before, image, slot);
       // 旧 Worker 完成当前任务后退出，新 Worker 随后接管同一队列。
       if (before.active) this.compose(['stop', '--timeout', '-1', 'worker_' + before.active], before, image, slot);
       this.compose(['exec', '-T', 'redis', 'sh', '-c', 'REDISCLI_AUTH="$(cat /run/secrets/redis-password)" redis-cli DEL boss:worker:heartbeat'], before, image, slot);
       this.compose(['up', '-d', '--no-deps', 'worker_' + slot], before, image, slot);
       await this.ready(before, slot, image);
+      if (!rollbackSlot && existsSync(pointerPath)) {
+        const rawPointer = readFileSync(pointerPath, 'utf8');
+        try {
+          const parsedPointer = JSON.parse(rawPointer);
+          if (parsedPointer?.releaseId) {
+            previousWebLivePointer = rawPointer;
+            atomic(pointerPath, JSON.stringify({ releaseId: null, releaseNo: null, reason: 'fullstack_release', imageRevision: image, updatedAt: new Date().toISOString() }, null, 2) + '\n', 0o644);
+            if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(pointerPath, 1000, 1000);
+            resetWebLive = true;
+          }
+        } catch { /* 无效指针文件忽略 */ }
+      }
       const next = { ...before, active: slot, previous: before.active, images: { ...before.images, [slot]: image } };
       atomic(join(this.directory, 'nginx/default.conf'), renderGateway(next), 0o644);
       this.compose(['up', '-d', '--no-deps', 'gateway'], next, image, slot);
       this.compose(['exec', '-T', 'gateway', 'nginx', '-t'], next);
       this.compose(['exec', '-T', 'gateway', 'nginx', '-s', 'reload'], next);
       await this.gatewayReady(next, slot);
+      if (resetWebLive) {
+        this.compose(['run', '--rm', '-T', 'migrate', 'npm', 'run', 'ops', '--', 'web:clear-active'], next, image, slot);
+      }
       for (let index = 0; index < 185; index++) {
         try { this.compose(['exec', '-T', 'gateway', 'sh', '-c', "ps -o args | grep -q '[n]ginx: worker process is shutting down'"], next); }
         catch { break; }
@@ -251,6 +284,12 @@ export class Deployment {
       this.compose(['up', '-d', '--no-deps', 'backup'], next);
       this.save(next); this.log('Release ready: ' + slot); return next;
     } catch (error) {
+      if (resetWebLive && previousWebLivePointer !== null) {
+        try {
+          atomic(pointerPath, previousWebLivePointer, 0o644);
+          if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(pointerPath, 1000, 1000);
+        } catch { /* 尽力恢复发版前热更指针 */ }
+      }
       try { this.compose(['stop', '--timeout', '-1', 'api_' + slot, 'worker_' + slot], before, image, slot); } catch { /* 尽力停止本次候选，保留持久服务。 */ }
       if (before.active) {
         this.compose(['up', '-d', '--no-deps', 'api_' + before.active, 'worker_' + before.active], before);
@@ -270,7 +309,14 @@ export class Deployment {
       try {
         this.run('docker', ['run', '-d', '--name', name, '--network', 'none', '-e', 'POSTGRES_USER=boss_migration_owner', '-e', 'POSTGRES_DB=boss', '-e', 'POSTGRES_PASSWORD_FILE=/run/secrets/postgres-password', '-v', join(this.directory, 'postgres-password') + ':/run/secrets/postgres-password:ro', '-v', volume + ':/var/lib/postgresql', POSTGRES]);
         let ready = false;
-        for (let index = 0; index < 60; index++) { try { this.run('docker', ['exec', name, 'pg_isready', '-U', 'boss_migration_owner', '-d', 'boss']); ready = true; break; } catch { await this.wait(1000); } }
+        // 初始化阶段的临时 PostgreSQL 只监听 Unix 套接字，正式进程启动后才会接受 TCP 连接。
+        for (let index = 0; index < 60; index++) {
+          try {
+            this.run('docker', ['exec', name, 'pg_isready', '-h', '127.0.0.1', '-U', 'boss_migration_owner', '-d', 'boss']);
+            ready = true;
+            break;
+          } catch { await this.wait(1000); }
+        }
         if (!ready) throw new Error('恢复演练数据库未就绪');
         this.run('docker', ['exec', name, 'psql', '-U', 'boss_migration_owner', '-d', 'boss', '-v', 'ON_ERROR_STOP=1', '-c', 'CREATE ROLE boss_runtime NOLOGIN; CREATE ROLE boss_auth_runtime NOLOGIN;']);
         this.run('docker', ['cp', path, name + ':/tmp/restore.dump']);

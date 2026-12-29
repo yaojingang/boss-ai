@@ -41,8 +41,28 @@ export const ADMIN_ME: MeView = {
 export const STAFF_ME: MeView = {
   ...ADMIN_ME,
   member: { id: 'm-staff', name: '研发员工', email: 'staff@example.com', kind: 'human' },
+  department: { id: 'd-rd', name: '研发部' },
+  managedDepartments: [],
   roles: ['employee'],
   permissions: ['boss.self.edit_digest', 'boss.self.view'],
+};
+
+export const LEAD_ME: MeView = {
+  ...ADMIN_ME,
+  member: { id: 'm-lead', name: '研发负责人', email: 'lead@example.com', kind: 'human' },
+  department: { id: 'd-rd', name: '研发部' },
+  managedDepartments: [{ id: 'd-rd', name: '研发部' }],
+  roles: ['employee', 'department_lead'],
+  permissions: ['boss.assessment.review', 'boss.self.edit_digest', 'boss.self.view', 'boss.team.view', 'boss.team.view_prompts'],
+};
+
+export const SYSADMIN_ME: MeView = {
+  ...ADMIN_ME,
+  member: { id: 'm-sysadmin', name: '运维管理员', email: 'ops@example.com', kind: 'human' },
+  department: { id: 'd-ops', name: '运维部' },
+  managedDepartments: [],
+  roles: ['employee', 'system_admin'],
+  permissions: ['boss.members.manage', 'boss.model.manage', 'boss.push.manage', 'boss.self.edit_digest', 'boss.self.view', 'boss.skills.manage', 'boss.sources.manage'],
 };
 
 export const READY = { status: 200, body: { status: 'ready', database: 'ok', redis: 'ok', worker: 'ok' } };

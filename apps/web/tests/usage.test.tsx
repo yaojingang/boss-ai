@@ -222,7 +222,7 @@ describe('usage page', () => {
       'GET /api/usage/sessions?days=7&limit=30': () => ({ status: 200, body: { items: [], nextCursor: null } }),
     });
     renderPage();
-    expect(await screen.findByText('还没有用量数据，请先在“AI 工作台采集”绑定设备并同步')).toBeInTheDocument();
+    expect(await screen.findByText('还没有用量数据，请先在“本机采集”绑定设备并同步')).toBeInTheDocument();
   });
 
   it('reports load failures', async () => {

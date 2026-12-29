@@ -21,7 +21,7 @@ it('appends pricing after fifteen migrations, preserves raw data and frozen work
   const metadata=(await owner.query('SELECT id,checksum FROM boss_meta.schema_migrations ORDER BY id')).rows;
   const raw=(await owner.query('SELECT to_jsonb(r) AS row FROM boss.usage_records r ORDER BY bucket_start,member_id')).rows;
   const digests=(await owner.query('SELECT to_jsonb(d) AS row FROM boss.daily_digests d ORDER BY member_id')).rows;
-  expect(await applyMigrations(owner,migrations)).toEqual(['0016_price_books','0017_liekan_integration','0018_system_usage','0019_collector_diagnostics','0020_llm_request_ids','0021_feishu_card_receipts','0022_okr_management']);
+  expect(await applyMigrations(owner,migrations)).toEqual(['0016_price_books','0017_liekan_integration','0018_system_usage','0019_collector_diagnostics','0020_llm_request_ids','0021_feishu_card_receipts','0022_okr_management','0023_site_settings','0024_admin_cli_tokens','0025_web_releases','0026_web_releases_v2','0027_collector_policy_heartbeat','0028_multi_tool_collectors','0029_ai_workbenches','0030_permanent_admin_cli_tokens','0031_admin_username','0032_session_summaries_and_llm_settings','0033_task_monthly_indexes']);
   expect((await owner.query('SELECT upload_prompt_summaries FROM boss.orgs WHERE id=$1',[org])).rows).toEqual([{upload_prompt_summaries:true}]);
   expect((await owner.query('SELECT pending_sessions,pending_usage_rows,parse_errors,last_error FROM boss.devices WHERE org_id=$1',[org])).rows).toEqual(Array.from({length:2},()=>({pending_sessions:0,pending_usage_rows:0,parse_errors:0,last_error:null})));
   expect((await owner.query('SELECT id,checksum FROM boss_meta.schema_migrations ORDER BY id LIMIT 15')).rows).toEqual(metadata);

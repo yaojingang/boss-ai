@@ -8,6 +8,7 @@ import { MemberService } from '../../iam/src/members.js';
 import { DeviceService } from '../../ingest/src/devices.js';
 import { IngestService } from '../../ingest/src/ingest.js';
 import type { SendResult } from '../src/feishu.js';
+import { MemberDigestService } from '../src/member-digests.js';
 import { deliverDue, PushService, runPushCycle, type PushChannel } from '../src/service.js';
 
 let database: TestDatabase;
@@ -247,7 +248,8 @@ describe('push cycle', () => {
     expect(channel.cards.map(card => card.header.title.content)).toEqual(['团队日报 · 11/09 周一']);
     const body = JSON.stringify(channel.cards[0]);
     expect(body).toContain('任务**\\n1');
-    expect(body).toContain('价值分 72');
+    expect(body).toContain('总分 7.2 · 均分 7.2/10 · 完成 1');
+    expect(body).not.toContain('9.0');
     expect(body).not.toContain('90');
     expect(body).toContain('"url":"https://boss.example.com/overview"');
     expect(await outbox()).toMatchObject([{ kind: 'team_digest', status: 'sent', attempts: 1, dedupe_key: 'team_digest:2026-11-09' }]);
@@ -315,8 +317,9 @@ describe('push settings', () => {
       ['team_digest', '09:00', 'feishu_group', 'on'],
       ['weekly_review', '09:30', 'email', 'not_connected'],
       ['budget_alert', null, 'feishu_group', 'needs_limit'],
+      ['collector_offline', '10:00', 'feishu_dm', 'not_connected'],
     ]);
-    expect(view.preview).toMatchObject({ date: '2026-11-09', totals: { tasks: 1, average: 72 }, grades: { B: 1 } });
+    expect(view.preview).toMatchObject({ date: '2026-11-09', totals: { tasks: 1, doneTasks: 1, scoreSum: 72, average: 72 }, grades: { B: 1 } });
     expect(await code(push.view(await actor(ids.boss)))).toBe('FORBIDDEN');
     expect(await code(push.view(await actor(ids.staff)))).toBe('FORBIDDEN');
     const offline = await new PushService(database.runtime, null, null, () => morning).view(await actor(ids.admin));
@@ -326,7 +329,7 @@ describe('push settings', () => {
   it('does not expose team work or costs to a configuration-only administrator through the preview', async () => {
     const view = await new PushService(database.runtime, new FakeChannel(), null, () => morning).view(await actor(ids.admin));
     expect(view.preview.members).toEqual([]);
-    expect(view.preview.totals).toEqual({ tokens: 0, cost: 0, tasks: 0, average: null });
+    expect(view.preview.totals).toEqual({ tokens: 0, cost: 0, tasks: 0, doneTasks: 0, scoreSum: 0, average: null });
     expect(view.preview.grades).toEqual({ A: 0, B: 0, C: 0, D: 0, pending: 0 });
     expect(JSON.stringify(view.preview)).not.toContain('研发员工');
   });
@@ -353,5 +356,87 @@ describe('push settings', () => {
     expect(result).toMatchObject({ kind: 'test', status: 'sent', title: 'BOSS AI 推送测试' });
     expect(JSON.stringify(channel.cards[0])).toContain('**系统管理员** 于 11-10 09:30');
     expect(await code(new PushService(database.runtime, null).sendTest(await actor(ids.admin)))).toBe('CHANNEL_NOT_CONFIGURED');
+  });
+
+  it('sends workday-aware collector offline reminders via feishu DM and deduplicates within 3 days', async () => {
+    await database.owner.query("UPDATE boss.push_rules SET enabled = true, local_time = '10:00' WHERE org_id = $1 AND kind = 'collector_offline'", [orgId]);
+    const offlineMemberId = (await database.owner.query<{ id: string }>(
+      "INSERT INTO boss.members (org_id, kind, name, email) VALUES ($1, 'human', '离线成员', 'offline@example.com') RETURNING id", [orgId])).rows[0]!.id;
+    const sent: { recipient: string; card: unknown }[] = [];
+    const dmApp = {
+      appId: 'cli_offline_app',
+      lookupEmails: async () => new Map([['offline@example.com', 'ou_offline_1']]),
+      send: async (card: unknown, ctx?: { readonly recipient: string }) => {
+        sent.push({ recipient: ctx?.recipient ?? '', card });
+        return { status: 'sent' as const };
+      },
+    };
+    const memberDigests = new MemberDigestService(database.runtime, dmApp);
+    await memberDigests.sync(await actor(ids.admin));
+    // 插入一台 3 个工作日未心跳的设备（2026-11-11 周三 10:30，上次心跳 2026-11-06 周五）
+    const deviceId = (await database.owner.query<{ id: string }>(
+      "INSERT INTO boss.devices (org_id, member_id, name, platform, created_at, heartbeat_at) VALUES ($1, $2, 'Offline Mac', 'darwin', '2026-11-01T00:00:00Z', '2026-11-06T02:00:00Z') RETURNING id",
+      [orgId, offlineMemberId])).rows[0]!.id;
+    try {
+      // 周末（2026-11-14 周六 10:30）不触发
+      const weekend = await runPushCycle(database.runtime, null, 'https://boss.example.com', new Date('2026-11-14T02:30:00Z'), memberDigests);
+      expect(weekend.delivered).toBe(0);
+      // 工作日到点（2026-11-11 周三 10:30 Asia/Shanghai = 02:30Z）触发一次提醒
+      const wed = await runPushCycle(database.runtime, null, 'https://boss.example.com', new Date('2026-11-11T02:30:00Z'), memberDigests);
+      expect(wed.delivered).toBe(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.recipient).toBe('ou_offline_1');
+      expect(JSON.stringify(sent[0]!.card)).toContain('Offline Mac');
+      // 次日（2026-11-12 周四，仍在 3 天去重窗口内）不重复打扰
+      const thu = await runPushCycle(database.runtime, null, 'https://boss.example.com', new Date('2026-11-12T02:30:00Z'), memberDigests);
+      expect(thu.delivered).toBe(0);
+
+      // 回归测试：若已入队的离线提醒对应的设备在发送前恢复心跳，不误发且不阻塞后续其他成员的私聊发送
+      const secondMemberId = (await database.owner.query<{ id: string }>(
+        "INSERT INTO boss.members (org_id, kind, name, email) VALUES ($1, 'human', '仍离线成员', 'still-offline@example.com') RETURNING id", [orgId])).rows[0]!.id;
+      const secondDeviceId = (await database.owner.query<{ id: string }>(
+        "INSERT INTO boss.devices (org_id, member_id, name, platform, created_at, heartbeat_at) VALUES ($1, $2, 'Still Offline Mac', 'darwin', '2026-11-01T00:00:00Z', '2026-11-06T02:00:00Z') RETURNING id",
+        [orgId, secondMemberId])).rows[0]!.id;
+      try {
+        const dmApp2 = {
+          appId: 'cli_offline_app',
+          lookupEmails: async () => new Map([['offline@example.com', 'ou_offline_1'], ['still-offline@example.com', 'ou_offline_2']]),
+          send: dmApp.send,
+        };
+        const digests2 = new MemberDigestService(database.runtime, dmApp2);
+        await digests2.sync(await actor(ids.admin));
+        // 清理 11-11 的记录后，2026-11-16 周一入队两人，再让第一人立刻上线
+        await database.owner.query("DELETE FROM boss.push_outbox WHERE kind = 'collector_offline' AND org_id = $1", [orgId]);
+        const mon = new Date('2026-11-16T02:30:00Z');
+        const queuedCount = await database.runtime.connect().then(async client => {
+          try {
+            await client.query('BEGIN');
+            await client.query("SELECT set_config('boss.org_id', $1, true)", [orgId]);
+            const count = await digests2.enqueueCollectorOffline(client, orgId, mon, 'https://boss.example.com');
+            await client.query('COMMIT');
+            return count;
+          } finally { client.release(); }
+        });
+        expect(queuedCount).toBe(2);
+        // 第一人恢复心跳
+        await database.owner.query('UPDATE boss.devices SET heartbeat_at = $2 WHERE id = $1', [deviceId, mon]);
+        const deliveredCount = await deliverDue(database.runtime, orgId, dmApp2, mon, undefined, {
+          appId: dmApp2.appId, refresh: (client, id, at) => digests2.refresh(client, id, at, 'https://boss.example.com'),
+        });
+        expect(deliveredCount).toBe(1);
+        expect(sent.at(-1)?.recipient).toBe('ou_offline_2');
+      } finally {
+        await database.owner.query("DELETE FROM boss.push_outbox WHERE kind = 'collector_offline' AND org_id = $1", [orgId]);
+        await database.owner.query('DELETE FROM boss.member_channels WHERE member_id = $1', [secondMemberId]);
+        await database.owner.query('DELETE FROM boss.devices WHERE id = $1', [secondDeviceId]);
+        await database.owner.query('DELETE FROM boss.members WHERE id = $1', [secondMemberId]);
+      }
+    } finally {
+      await database.owner.query("DELETE FROM boss.push_outbox WHERE kind = 'collector_offline' AND org_id = $1", [orgId]);
+      await database.owner.query('DELETE FROM boss.member_channels WHERE member_id = $1', [offlineMemberId]);
+      await database.owner.query('DELETE FROM boss.devices WHERE id = $1', [deviceId]);
+      await database.owner.query('DELETE FROM boss.members WHERE id = $1', [offlineMemberId]);
+      await database.owner.query("UPDATE boss.push_rules SET enabled = false WHERE org_id = $1 AND kind = 'collector_offline'", [orgId]);
+    }
   });
 });

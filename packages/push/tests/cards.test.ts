@@ -17,7 +17,7 @@ describe('team digest card', () => {
     expect(card.header).toEqual({ template: 'blue', title: { tag: 'plain_text', content: '团队日报 · 11/09 周一' } });
     expect(text(card)).toContain('**Token**\\n23.32 亿');
     expect(text(card)).toContain('**等价成本**\\n¥4,554');
-    expect(text(card)).toContain('1. **Acme 管理员**　价值分 62 · 任务 43 · ¥4,554 · 23.32 亿');
+    expect(text(card)).toContain('1. **Acme 管理员**　均分 6.2/10 · 任务 43 · ¥4,554 · 23.32 亿');
     expect(text(card)).toContain('A 0 · B 20 · C 20 · D 3');
     expect(text(card)).toContain('"url":"https://boss.example.com/overview"');
     expect(text(card)).not.toContain('需要关注');
@@ -43,17 +43,23 @@ describe('team digest card', () => {
     const member = { name, tokens: 1, cost: 0, tasks: 1, average: null };
     const card = teamDigestCard(summary({ members: [member] }), null);
     const ranking = card.elements[2] as { text: { content: string } };
-    expect(ranking.text.content).toBe(`**成员排行**\n1. **${md(name)}**　价值分 — · 任务 1 · ¥0 · 1`);
+    expect(ranking.text.content).toBe(`**成员排行**\n1. **${md(name)}**　均分 — · 任务 1 · ¥0 · 1`);
     expect(ranking.text.content).toContain('\\<at id=all\\>');
     expect(ranking.text.content).not.toContain('[Acme](');
   });
 });
 
 describe('other cards', () => {
-  it('limits employee ToDo sections to five and escapes names and task titles', () => {
-    const card = memberDigestCard({ name: '*Acme*', date: '2026-11-10', done: Array.from({ length: 6 }, (_, i) => `[Task ${i}]`), doing: [], next: ['Next'] }, 'https://boss.example.com/digest');
+  it('limits employee ToDo sections to five, shows daily and monthly total score stats, and escapes names and task titles', () => {
+    const card = memberDigestCard({
+      name: '*Acme*', date: '2026-11-10',
+      done: Array.from({ length: 6 }, (_, i) => `[Task ${i}]`), doing: [], next: ['Next'],
+      stats: { doneCount: 12, doneScoreSum: 845, monthDoneCount: 95, monthDoneScoreSum: 6420 },
+    }, 'https://boss.example.com/digest');
     const value = text(card);
     expect(card.header.title.content).toBe('我的日报草稿 · 11/10 周二');
+    expect(value).toContain('今日完成 **12** 项 · 今日总分 **84.5** 分 · 本月累计 **642** 分（95 项）');
+    expect(value).toContain('另有 7 项已完成任务');
     expect(value).toContain('Task 4');
     expect(value).not.toContain('Task 5');
     expect(value).toContain('暂无');

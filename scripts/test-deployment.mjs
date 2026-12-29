@@ -157,7 +157,7 @@ export async function runDeploymentAcceptance({ image } = {}) {
     catch { throw new Error('Edge HTTPS sign-in failed'); }
     try { await page.getByRole('button', { name: '刷新数据', exact: true }).click(); await page.getByRole('status').filter({ hasText: '数据已刷新' }).waitFor({ timeout: 5000 }); }
     catch { throw new Error('Edge remote dashboard refresh failed'); }
-    await page.getByRole('link', { name: 'AI 工作台采集', exact: true }).click();
+    await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '本机采集', exact: true }).click();
     const downloadEvent = page.waitForEvent('download'); await page.getByRole('link', { name: '下载安装包' }).click(); const download = await downloadEvent;
     const downloaded = await download.path(); assert.equal(createHash('sha256').update(readFileSync(downloaded)).digest('hex'), manifest.sha256);
     await page.setViewportSize({ width: 375, height: 812 });

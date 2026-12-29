@@ -242,10 +242,12 @@ describe('usage queries', () => {
 
   it('reports collector status per tool for today', async () => {
     const status = await devices.collector(await actor(yaoId), yaoId);
-    expect(status.tools).toEqual([
+    expect(status.tools).toHaveLength(20);
+    expect(status.tools.slice(0, 2)).toEqual([
       expect.objectContaining({ tool: 'codex', sessionsToday: 2 }),
       expect.objectContaining({ tool: 'claude_code', sessionsToday: 1 }),
     ]);
+    expect(status.tools.slice(2).every(item => item.sessionsToday === 0 && item.tokensToday === 0)).toBe(true);
     expect(status.devices.map(item => item.name)).toContain('Acme 管理员的 MacBook');
     expect(await code(devices.collector(await actor(staffId), yaoId))).toBe('NOT_FOUND');
   });

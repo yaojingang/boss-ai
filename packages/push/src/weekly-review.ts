@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { formatPoints10 } from '../../contracts/src/tasks.js';
 import { fail } from '../../iam/src/errors.js';
 import { validEmail } from './email.js';
 import { localClock, type PushChannel } from './service.js';
@@ -53,8 +54,10 @@ export class WeeklyReviewService {
   }
 
   private async summary(client: PoolClient, period: Period): Promise<{ subject: string; text: string }> {
-    const totals = (await client.query<{ tasks: number; tokens: string; previous_tasks: number; previous_tokens: string; a_tasks: number }>(
+    const totals = (await client.query<{ tasks: number; done_tasks: number; done_score_sum: string; tokens: string; previous_tasks: number; previous_tokens: string; a_tasks: number }>(
       `SELECT count(*) FILTER (WHERE t.local_date >= $1::date)::int AS tasks,
+              count(*) FILTER (WHERE t.local_date >= $1::date AND t.status = 'done' AND coalesce(t.type, '') <> '个人与行政')::int AS done_tasks,
+              coalesce(sum(coalesce(a.reviewed_score, a.score)) FILTER (WHERE t.local_date >= $1::date AND t.status = 'done' AND coalesce(t.type, '') <> '个人与行政'), 0)::text AS done_score_sum,
               coalesce(sum(t.tokens) FILTER (WHERE t.local_date >= $1::date), 0)::text AS tokens,
               count(*) FILTER (WHERE t.local_date < $1::date)::int AS previous_tasks,
               coalesce(sum(t.tokens) FILTER (WHERE t.local_date < $1::date), 0)::text AS previous_tokens,
@@ -75,14 +78,15 @@ export class WeeklyReviewService {
     const delta = average !== null && previous !== null && previous > 0n ? Number((average - previous) * 1000n / previous) / 10 : null;
     const efficiency = delta === null ? '暂无可比数据' : delta === 0 ? '与前周持平' : `较前周${delta < 0 ? '下降' : '上升'} ${Math.abs(delta)}%`;
     const clean = (value: string) => value.replace(/[\r\n\t]/g, ' ').slice(0, 200);
+    const totalScoreText = formatPoints10(Number(totals.done_score_sum));
     return {
       subject: `周度价值复盘 · ${period.start} 至 ${period.lastDate}`,
       text: [
         `周度价值复盘 · ${period.start} 至 ${period.lastDate}`,
-        `公开任务 ${totals.tasks} 项；A 级任务 ${totals.a_tasks} 项`,
+        `公开任务 ${totals.tasks} 项（已完成工作 ${totals.done_tasks} 项）；本周价值总分 ${totalScoreText} 分（满分 10 分/项求和）；A 级任务 ${totals.a_tasks} 项`,
         `单任务 Token：${average ?? '暂无'}；${efficiency}。按公开任务 Token 总量 / 公开任务数计算，下降表示消耗减少。`,
         '', 'A 级任务（按有效评分排序，最多 20 项）',
-        ...tasks.map(task => `• ${clean(task.title)} · ${clean(task.name)} · ${clean(task.project)} · ${task.score} 分`),
+        ...tasks.map(task => `• ${clean(task.title)} · ${clean(task.name)} · ${clean(task.project)} · ${formatPoints10(task.score)} / 10 分`),
         ...(tasks.length ? [] : ['本周暂无 A 级任务']),
         '', '私人任务已排除。', '猎看科技 · BOSS AI',
       ].join('\n'),

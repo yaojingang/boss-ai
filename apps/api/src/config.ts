@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isAbsolute } from 'node:path';
+import { adminPathSchema } from '../../../packages/contracts/src/site.js';
 
 const HOSTS = ['127.0.0.1', '::1', 'localhost', '0.0.0.0'] as const;
 const urlWith = (protocols: readonly string[]) => z.string().refine(value => {
@@ -17,6 +18,8 @@ const schema = z.object({
   // 开发监听回环地址；生产容器监听容器网络，由 Nginx 提供公网入口。
   BOSS_API_HOST: z.enum(HOSTS).default('127.0.0.1'),
   BOSS_API_PORT: z.coerce.number().int().min(1).max(65535).default(18600),
+  BOSS_ADMIN_PATH: adminPathSchema.default('/'),
+  BOSS_ADMIN_PATH_LOCKED: z.enum(['true', 'false']).optional(),
 });
 
 const apiSchema = schema.extend({
@@ -24,11 +27,14 @@ const apiSchema = schema.extend({
   BOSS_AUTH_DATABASE_URL: postgresUrl,
   // 只有显式写 false 才关闭 Secure Cookie（仅限本机 HTTP 开发）。
   BOSS_COOKIE_SECURE: z.string().optional(),
-  BOSS_SESSION_HOURS: z.coerce.number().int().min(1).max(720).default(8),
-  BOSS_SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(43_200).default(30),
-  // 本机 HTTP 开发专用：一次登录保留 400 天（浏览器 Cookie 上限）。只接受与 BOSS_COOKIE_SECURE=false 同时使用。
+  BOSS_SESSION_PERSISTENCE: z.enum(['true', 'false']).optional(),
+  BOSS_SESSION_HOURS: z.coerce.number().int().min(1).max(720).optional(),
+  BOSS_SESSION_IDLE_MINUTES: z.coerce.number().int().min(5).max(43_200).optional(),
+  // 本机 HTTP 开发专用兼容开关；生产请直接使用 BOSS_SESSION_PERSISTENCE（默认开启 400 天滑动续期）。
   BOSS_LOCAL_SESSION_PERSISTENCE: z.string().optional(),
   BOSS_LOCAL_COLLECTOR_HOME: z.string().refine(isAbsolute).optional(),
+  BOSS_WEB_DIST_DIR: z.string().refine(isAbsolute).optional(),
+  BOSS_WEB_LIVE_DIR: z.string().refine(isAbsolute).optional(),
   NODE_ENV: z.string().optional(),
 }).refine(value => value.BOSS_LOCAL_SESSION_PERSISTENCE !== 'true' || value.BOSS_COOKIE_SECURE === 'false', {
   path: ['BOSS_LOCAL_SESSION_PERSISTENCE'],
@@ -36,20 +42,32 @@ const apiSchema = schema.extend({
   path: ['BOSS_LOCAL_COLLECTOR_HOME'],
 });
 
-const LOCAL_PERSISTENT_MS = 400 * 24 * 3600_000;
+const PERSISTENT_SESSION_MS = 400 * 24 * 3600_000;
+const SLIDING_RENEW_AFTER_MS = 24 * 3600_000;
+const DEFAULT_SESSION_HOURS = 8;
+const DEFAULT_SESSION_IDLE_MINUTES = 30;
 
 export interface AppConfig {
   readonly databaseUrl: string;
   readonly redisUrl: string;
   readonly host: (typeof HOSTS)[number];
   readonly port: number;
+  readonly adminPath: string;
+  readonly adminPathLocked: boolean;
 }
 
 export interface ApiConfig extends AppConfig {
   readonly authDatabaseUrl: string;
   readonly cookieSecure: boolean;
   readonly localCollectorHome: string | null;
-  readonly session: { readonly absoluteMs: number; readonly idleMs: number };
+  readonly webDistDir: string | null;
+  readonly webLiveDir: string | null;
+  readonly session: {
+    readonly absoluteMs: number;
+    readonly idleMs: number;
+    readonly sliding: boolean;
+    readonly renewAfterMs?: number;
+  };
 }
 
 /** 校验失败只报配置项名称，不回显取值，避免把连接串里的密码写进日志。 */
@@ -66,23 +84,42 @@ function parseEnv<T extends z.ZodType>(schemaToUse: T, env: Readonly<Record<stri
 export function loadConfig(env: Readonly<Record<string, string | undefined>>): AppConfig {
   checkProduction(env);
   const value = parseEnv(schema, env);
-  return { databaseUrl: value.BOSS_DATABASE_URL, redisUrl: value.BOSS_REDIS_URL, host: value.BOSS_API_HOST, port: value.BOSS_API_PORT };
-}
-
-export function loadApiConfig(env: Readonly<Record<string, string | undefined>>): ApiConfig {
-  checkProduction(env);
-  const value = parseEnv(apiSchema, env);
   return {
     databaseUrl: value.BOSS_DATABASE_URL,
     redisUrl: value.BOSS_REDIS_URL,
     host: value.BOSS_API_HOST,
     port: value.BOSS_API_PORT,
+    adminPath: value.BOSS_ADMIN_PATH,
+    adminPathLocked: value.BOSS_ADMIN_PATH_LOCKED === 'true',
+  };
+}
+
+export function loadApiConfig(env: Readonly<Record<string, string | undefined>>): ApiConfig {
+  checkProduction(env);
+  const value = parseEnv(apiSchema, env);
+  const explicitFixedWindow = value.BOSS_SESSION_HOURS !== undefined || value.BOSS_SESSION_IDLE_MINUTES !== undefined;
+  const persistent = value.BOSS_LOCAL_SESSION_PERSISTENCE === 'true'
+    || value.BOSS_SESSION_PERSISTENCE === 'true'
+    || (value.BOSS_SESSION_PERSISTENCE !== 'false' && !explicitFixedWindow);
+  return {
+    databaseUrl: value.BOSS_DATABASE_URL,
+    redisUrl: value.BOSS_REDIS_URL,
+    host: value.BOSS_API_HOST,
+    port: value.BOSS_API_PORT,
+    adminPath: value.BOSS_ADMIN_PATH,
+    adminPathLocked: value.BOSS_ADMIN_PATH_LOCKED === 'true',
     authDatabaseUrl: value.BOSS_AUTH_DATABASE_URL,
     cookieSecure: value.BOSS_COOKIE_SECURE !== 'false',
     localCollectorHome: value.BOSS_LOCAL_COLLECTOR_HOME ?? null,
-    session: value.BOSS_LOCAL_SESSION_PERSISTENCE === 'true'
-      ? { absoluteMs: LOCAL_PERSISTENT_MS, idleMs: LOCAL_PERSISTENT_MS }
-      : { absoluteMs: value.BOSS_SESSION_HOURS * 3600_000, idleMs: value.BOSS_SESSION_IDLE_MINUTES * 60_000 },
+    webDistDir: value.BOSS_WEB_DIST_DIR ?? (value.NODE_ENV === 'production' ? '/app/apps/web/dist' : null),
+    webLiveDir: value.BOSS_WEB_LIVE_DIR ?? null,
+    session: persistent
+      ? { absoluteMs: PERSISTENT_SESSION_MS, idleMs: PERSISTENT_SESSION_MS, sliding: true, renewAfterMs: SLIDING_RENEW_AFTER_MS }
+      : {
+          absoluteMs: (value.BOSS_SESSION_HOURS ?? DEFAULT_SESSION_HOURS) * 3600_000,
+          idleMs: (value.BOSS_SESSION_IDLE_MINUTES ?? DEFAULT_SESSION_IDLE_MINUTES) * 60_000,
+          sliding: false,
+        },
   };
 }
 

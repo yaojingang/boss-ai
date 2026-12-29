@@ -60,7 +60,7 @@ for (const width of [1440, 375]) {
     await expect(page.getByRole('status')).toHaveText('数据已刷新');
     await expect(button).toBeEnabled();
     expect(requests.slice(3).sort()).toEqual(['GET /api/tasks?days=30', 'GET /api/tasks?days=30&grade=A'].sort());
-    await expect(page.getByRole('row', { name: /最新日志采集验收/ })).toContainText('95');
+    await expect(page.getByRole('row', { name: /最新日志采集验收/ })).toContainText('9.5');
     await expect(page.locator('.metric').filter({ hasText: '高价值' })).toContainText('2项');
     await expect(page.getByRole('button', { name: '近 30 天' })).toHaveClass(/on/);
     await expect(page.getByRole('button', { name: /A 级/ })).toHaveClass(/on/);

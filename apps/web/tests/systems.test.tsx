@@ -129,3 +129,21 @@ it('offers an executable usage payload and creates a usage-only key', async () =
   await userEvent.click(await screen.findByLabelText('Acme staff · staff@example.com'));await userEvent.click(screen.getByRole('button',{name:'生成密钥'}));
   expect(api.calls.find(call=>call.method==='POST')?.body).toEqual({scopes:['usage:write'],allowedMemberIds:[member.id]});
 });
+
+it('allows authorizing active agent members without email and shows their name in key rows', async () => {
+  const agent = { id: '22222222-2222-4222-8222-222222222222', kind: 'agent', name: '构建 Agent', email: null, status: 'active' };
+  const agentKey = { ...key, id: 'key-agent', prefix: 'boss_agentkey', scopes: ['skills:run'], allowedMemberIds: [agent.id] };
+  const api = fakeApi({
+    'GET /api/sources': () => ({ status: 200, body: { items: [source], nextCursor: null } }),
+    'GET /api/members': () => ({ status: 200, body: { items: [member, agent], nextCursor: null } }),
+    'GET /api/sources/source-1/keys': () => ({ status: 200, body: { items: [agentKey], nextCursor: null } }),
+    'POST /api/sources/source-1/keys': () => ({ status: 201, body: { ...agentKey, id: 'key-agent-2', token: 'boss_agent_secret' } }),
+  });
+  render(<SystemsPage />);
+  await userEvent.click(await screen.findByRole('button', { name: '配置 Acme reports' }));
+  expect(await screen.findByRole('cell', { name: '构建 Agent' })).toBeInTheDocument();
+  expect(screen.queryByText('已停用成员')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByLabelText('构建 Agent · Agent 员工'));
+  await userEvent.click(screen.getByRole('button', { name: '生成密钥' }));
+  expect(api.calls.find(call => call.method === 'POST')?.body).toEqual({ scopes: ['events:write'], allowedMemberIds: [agent.id] });
+});

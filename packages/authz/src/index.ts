@@ -10,6 +10,8 @@ export const PERMISSIONS = [
   'boss.push.manage',
   'boss.model.manage',
   'boss.members.manage',
+  'boss.cli.admin',
+  'boss.web.deploy',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -26,7 +28,7 @@ export const ROLES: Readonly<Record<RoleCode, RoleDefinition>> = {
   employee: { label: '员工', scope: 'self', permissions: ['boss.self.view', 'boss.self.edit_digest'] },
   department_lead: { label: '部门负责人', scope: 'department', permissions: ['boss.team.view', 'boss.team.view_prompts', 'boss.assessment.review'] },
   boss: { label: '老板', scope: 'org', permissions: ['boss.team.view', 'boss.team.view_prompts', 'boss.assessment.review'] },
-  system_admin: { label: '系统管理员', scope: 'org', permissions: ['boss.sources.manage', 'boss.skills.manage', 'boss.push.manage', 'boss.model.manage', 'boss.members.manage'] },
+  system_admin: { label: '系统管理员', scope: 'org', permissions: ['boss.sources.manage', 'boss.skills.manage', 'boss.push.manage', 'boss.model.manage', 'boss.members.manage', 'boss.cli.admin', 'boss.web.deploy'] },
 };
 
 export const GRANTED_ROLES: readonly GrantedRole[] = ['department_lead', 'boss', 'system_admin'];
@@ -67,6 +69,11 @@ export function reachFor(actor: Actor, permission: Permission): Reach {
   const ids = [...new Set(grants.flatMap(grant => (grant.scope.kind === 'department' ? [grant.scope.departmentId] : [])))];
   if (ids.length) return { kind: 'departments', ids };
   return ROLES.employee.permissions.includes(permission) ? { kind: 'self' } : { kind: 'none' };
+}
+
+/** 超级管理员唯一判定：必须持有组织级 system_admin（具备 boss.cli.admin 与 boss.web.deploy）。 */
+export function isSuperAdmin(actor: Actor): boolean {
+  return reachFor(actor, 'boss.cli.admin').kind === 'org' && reachFor(actor, 'boss.web.deploy').kind === 'org';
 }
 
 export function canSeeMember(actor: Actor, permission: Permission, member: { readonly id: string; readonly departmentId: string | null }): boolean {

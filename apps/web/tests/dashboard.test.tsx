@@ -1,12 +1,20 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AuthContext } from '../src/auth.js';
-import { movingAverage, niceMax } from '../src/charts/trend-chart.js';
+import { movingAverage, niceMax, TrendChart } from '../src/charts/trend-chart.js';
+import {
+  buildCostWaterfall,
+  buildEfficiencyBenchmarks,
+  buildExecutiveDiagnosis,
+  buildMemberPanorama,
+  buildPeriodSlope,
+  buildTaskVisuals,
+} from '../src/dashboard-insights.js';
 import { DashboardPage } from '../src/dashboard.js';
 import { OverviewPage } from '../src/overview.js';
-import { ADMIN_ME, fakeApi } from './fake-api.js';
+import { ADMIN_ME, fakeApi, STAFF_ME } from './fake-api.js';
 
 const dates = (n: number) => Array.from({ length: n }, (_, i) => new Date(Date.UTC(2026, 10, 9 - (n - 1 - i))).toISOString().slice(0, 10));
 const row = (scale: number) => ({ input: 1000 * scale, output: 200 * scale, cacheRead: 90_000 * scale, cacheWrite: 100 * scale, total: 91_300 * scale, cost: 20 * scale });
@@ -14,10 +22,11 @@ const member = (id: string, name: string, kind: 'human' | 'agent', days: number,
   id, name, kind, departmentId: kind === 'human' ? 'dep-1' : null, department: kind === 'human' ? '管理层' : null, totals: row(scale * days), daily: Array.from({ length: days }, () => 91_300 * scale),
   tools: { codex: 80_000 * scale * days, claude_code: 11_300 * scale * days }, topModel: 'gpt-6.1-sol',
   today: { ...row(scale), sessions: 3 * scale, codex: 80_000 * scale, claudeCode: 11_300 * scale },
+  digest: null as 'draft' | 'confirmed' | null,
 });
 function summary(days: number, members = [member('m-yao', 'Acme 管理员', 'human', days, 2), member('m-agent', '巡检 Agent', 'agent', days, 0)]) {
   return {
-    range: { from: dates(days)[0], to: '2026-11-09', dates: dates(days) }, timezone: 'Asia/Shanghai',
+    range: { from: dates(days)[0]!, to: '2026-11-09', dates: dates(days) }, timezone: 'Asia/Shanghai',
     price: { input: 1500, output: 6000, cacheRead: 150, cacheWrite: 1800, sample: true },
     totals: { ...row(2 * days), sessions: 42 },
     daily: dates(days).map(date => ({ date, ...row(2), codex: 160_000, claudeCode: 22_600, sessions: 6 })),
@@ -27,11 +36,76 @@ function summary(days: number, members = [member('m-yao', 'Acme 管理员', 'hum
   };
 }
 const feed = { items: [
-  { id: 'k1', memberId: 'm-yao', date: '2026-11-09', title: '后端方案', type: '产品能力', status: 'done', tokens: 900_000, cost: 300, score: 86, grade: 'A' },
-  { id: 'k2', memberId: 'm-yao', date: '2026-11-08', title: '采集修复', type: '客户交付', status: 'done', tokens: 400_000, cost: 100, score: 64, grade: 'B' },
-  { id: 'k3', memberId: 'm-agent', date: '2026-11-09', title: '巡检', type: null, status: 'doing', tokens: 50_000, cost: 20, score: null, grade: null },
+  { id: 'k1', memberId: 'm-yao', date: '2026-11-09', title: '后端方案', type: '产品能力', status: 'done' as const, tokens: 900_000, cost: 300, score: 86, grade: 'A' as const },
+  { id: 'k2', memberId: 'm-yao', date: '2026-11-08', title: '采集修复', type: '客户交付', status: 'done' as const, tokens: 400_000, cost: 100, score: 64, grade: 'B' as const },
+  { id: 'k3', memberId: 'm-agent', date: '2026-11-09', title: '巡检', type: null, status: 'doing' as const, tokens: 50_000, cost: 20, score: null, grade: null },
 ] };
 const hourly = { dates: dates(7), hours: [{ date: '2026-11-09', hour: 9, input: 10, output: 1, cacheRead: 900, cacheWrite: 0, total: 911, codex: 911, claudeCode: 0, sessions: 1 }] };
+const okrCompany = {
+  scope: 'company' as const,
+  scopeLabel: '公司整体 OKR 视角',
+  targetMember: null,
+  period: '2026 Q4',
+  currentPeriod: '2026 Q4',
+  today: '2026-11-09',
+  periodRange: { start: '2026-10-01', end: '2026-12-31', elapsedPct: 43 },
+  range: { from: '2026-10-11', to: '2026-11-09', days: 30 as const },
+  kpis: {
+    objectiveCount: 1, krCount: 1, avgProgress: 40, progressGap: -3, projectCount: 1,
+    activeKeyTasks: 2, doneKeyTasks: 1, attentionCount: 1,
+    totalDailyTasks: 3, alignedDailyTasks: 2, unlinkedDailyTasks: 1,
+    otherPeriodAlignedTasks: 0, otherPeriodAlignedTokens: 0, otherPeriodAlignedCost: 0,
+    totalTaskTokens: 1_350_000, alignedTokens: 900_000, unlinkedTokens: 450_000,
+    alignedCost: 300, unlinkedCost: 120, totalUsageTokens: 5_478_000,
+    alignedAvgScore: 86, unlinkedAvgScore: 64, alignedAShare: 100,
+    activeMemberDays: 10, digestMemberDays: 8, confirmedDigestMemberDays: 6,
+  },
+  objectives: [{
+    id: 'obj-c1', title: '提升 GEO 规模化交付能力', level: 'company' as const,
+    departmentId: null, departmentName: null, ownerId: 'm-yao', ownerName: 'Acme 管理员',
+    status: 'active' as const, health: 'normal' as const, progress: 40,
+    alignedParent: null, alignedChildCount: 1, projectCount: 1, executionProgress: 60, attentionCount: 0,
+    work: { linkedTasks: 2, tokens: 900_000, cost: 300, scoredTasks: 1, avgScore: 86, aCount: 1 },
+    keyResults: [{
+      id: 'kr-c1', objectiveId: 'obj-c1', title: '季度交付 20 份客户诊断报告',
+      ownerId: 'm-yao', ownerName: 'Acme 管理员', mode: 'up' as const, unit: '份',
+      baseline: 0, target: 20, current: 8, progress: 40, health: 'normal' as const, updatedDate: '2026-11-09',
+      projectCount: 1, executionProgress: 60, activeTaskCount: 2, doneTaskCount: 1, attentionCount: 0,
+      work: { linkedTasks: 2, tokens: 900_000, cost: 300, scoredTasks: 1, avgScore: 86, aCount: 1 },
+    }],
+  }],
+  supportingObjectives: [],
+  keyTasks: [{
+    id: 'kt-1', projectId: 'p-1', projectTitle: '诊断交付标准化', objectiveId: 'obj-c1',
+    objectiveTitle: '提升 GEO 规模化交付能力', krTitle: '季度交付 20 份客户诊断报告',
+    title: '完成模板校验', assigneeId: 'm-yao', assigneeName: 'Acme 管理员', kind: 'task' as const,
+    startDate: '2026-10-15', endDate: '2026-11-05', progress: 60, status: 'blocked' as const,
+    overdue: true, overdueDays: 4,
+    work: { linkedTasks: 1, tokens: 900_000, cost: 300, scoredTasks: 1, avgScore: 86, aCount: 1 },
+  }],
+  members: [
+    { memberId: 'm-yao', personalObjectiveCount: 1, personalProgress: 75, assignedTasks: 2, doneTasks: 1, attentionTasks: 1, linkedDailyTasks: 2, totalDailyTasks: 2, alignedTokens: 900_000, totalTaskTokens: 1_300_000, alignedCost: 300, confirmedDigestDays: 6, activeUsageDays: 10 },
+    { memberId: 'm-agent', personalObjectiveCount: 0, personalProgress: null, assignedTasks: 0, doneTasks: 0, attentionTasks: 0, linkedDailyTasks: 0, totalDailyTasks: 1, alignedTokens: 0, totalTaskTokens: 50_000, alignedCost: 0, confirmedDigestDays: 0, activeUsageDays: 0 },
+  ],
+  guidance: [{
+    id: 'g-1', severity: 'high' as const, tag: '卡点排雷',
+    title: '关键任务「完成模板校验」已受阻且逾期 4 天',
+    detail: '执行人 Acme 管理员，当前进度 60%，建议优先疏通阻塞依赖。',
+    actionLabel: '处理关键任务', actionTo: '/key-tasks/kt-1?period=2026%20Q4',
+  }],
+};
+const okrPersonal = {
+  ...okrCompany,
+  scope: 'personal' as const,
+  scopeLabel: '个人 OKR 视角 · Acme 管理员',
+  targetMember: { id: 'm-yao', name: 'Acme 管理员', kind: 'human' as const },
+  kpis: { ...okrCompany.kpis, avgProgress: 75, progressGap: 32 },
+  objectives: [{
+    ...okrCompany.objectives[0]!,
+    id: 'obj-p1', title: '提升个人 AI 工程效率', level: 'personal' as const, progress: 75,
+    alignedParent: { objectiveId: 'obj-c1', objectiveTitle: '提升 GEO 规模化交付能力', krId: 'kr-c1', krTitle: '季度交付 20 份客户诊断报告' },
+  }],
+};
 
 function renderWith(page: React.ReactElement) {
   return render(
@@ -51,20 +125,93 @@ describe('chart helpers', () => {
     expect(movingAverage([1, 2, 3, 4], 2)).toEqual([null, 1.5, 2.5, 3.5]);
     expect([niceMax(0), niceMax(1.7), niceMax(23), niceMax(420), niceMax(7_100)]).toEqual([1, 2, 25, 500, 10_000]);
   });
+
+  it('computes audited real-data formulas without sample bias or magic constants', () => {
+    const s = summary(7);
+    // 7 天切分为前 3 天 vs 后 4 天：必须按日均而非总和对比，同日均下变化率应为 0.0%
+    const diag = buildExecutiveDiagnosis(s, 7, feed.items.map(t => ({ ...t, memberName: '', type: t.type ?? '未分类' })));
+    expect(diag.summaryText).toContain('后半程日均 Token 较前半程持平');
+    expect(diag.badge.label).toBe('B · 良好'); // 综合效能分 74 -> B
+
+    // 效能基准全部基于真实全量口径（评估覆盖率、高价值 Token 占比），不依赖截断样本 status
+    const baseStat = { count: 10, scored: 8, scoreSum: 640, a: 4, tokens: 1000, cost: 2000, min: 50, max: 95, medianTokens: 100, doneCount: 10, doingCount: 0, doneScored: 8, doneScoreSum: 640, doneCost: 2000, doneA: 4, privateCount: 0, excludedAdminCount: 0 };
+    const fullStats = {
+      total: baseStat,
+      days: [],
+      types: [{ ...baseStat, type: '自定义专项' }],
+      projects: [{ ...baseStat, project: 'boss-ai' }],
+      members: [],
+      memberDays: [],
+      memberProjects: [],
+      dayTypes: [],
+      grades: [
+        { grade: 'A' as const, count: 4, tokens: 500 },
+        { grade: 'B' as const, count: 2, tokens: 250 },
+        { grade: 'C' as const, count: 2, tokens: 150 },
+        { grade: 'pending' as const, count: 2, tokens: 100 },
+      ],
+    };
+    const eff = buildEfficiencyBenchmarks(s, [], fullStats);
+    expect(eff.bullets.map(b => b.name)).toEqual(['缓存命中率', '平均价值分', 'A 级任务占比', '评估覆盖率', '高价值 Token 占比']);
+    expect(eff.bullets.find(b => b.name === '评估覆盖率')?.value).toBeCloseTo(80, 1);
+    expect(eff.bullets.find(b => b.name === '高价值 Token 占比')?.value).toBeCloseTo((750 / 900) * 100, 1);
+    expect(eff.radarAxes.map(a => a.name)).toEqual(['缓存命中率', '平均价值分', 'A 级占比', '评估覆盖率', '高价值 Token', '成员活跃率']);
+
+    // 自定义任务类型不被静默丢弃
+    const visuals = buildTaskVisuals([], fullStats);
+    expect(visuals.rangeRows.some(r => r.name === '自定义专项')).toBe(true);
+    expect(visuals.roseSlices.some(r => r.name === '自定义专项')).toBe(true);
+
+    // 成本瀑布图分项严格汇总对齐 summary.totals.cost
+    const wf = buildCostWaterfall(s);
+    expect(wf.total).toBe(s.totals.cost);
+    expect(Math.round(wf.steps.reduce((acc, step) => acc + step.value, 0))).toBe(s.totals.cost);
+
+    // 斜率图按真实变化幅度呈现可见斜率
+    const slope = buildPeriodSlope(s, []);
+    expect(slope.rows.length).toBeGreaterThanOrEqual(4);
+
+    // 全部 6 项达标时雷达图给出正向达标标题而非误报缺口
+    const allPassStats = {
+      ...fullStats,
+      total: { ...fullStats.total, count: 10, scored: 10, scoreSum: 860, a: 6 },
+      grades: [{ grade: 'A' as const, count: 6, tokens: 800 }, { grade: 'B' as const, count: 4, tokens: 200 }],
+    };
+    const allPassSummary = summary(7, [member('m-yao', 'Acme 管理员', 'human', 7, 2)]);
+    expect(buildEfficiencyBenchmarks(allPassSummary, [], allPassStats).radarHeadline).toBe('6 项全量效能指标均已达标');
+
+    // 单成员视图下成员矩阵使用个人快照标题，不提示「相对最高成员」
+    const singlePanorama = buildMemberPanorama(allPassSummary, 7, [], allPassStats);
+    expect(singlePanorama.matrixHeadline).toBe('Acme 管理员 6 维效能快照');
+    expect(singlePanorama.matrixRows[0]!.cells[0]!.tip).not.toContain('相对最高成员');
+
+    // TrendChart 在 stackbars keys 为空时不崩溃
+    const { container } = render(
+      <TrendChart
+        label="空堆叠"
+        labels={['11/09']}
+        panes={[{ title: '类型', h: 60, fmt: String, series: [{ kind: 'stackbars', keys: [] }] }]}
+        tipRows={() => ['11/09']}
+      />,
+    );
+    expect(container.querySelector('svg[aria-label="空堆叠"]')).toBeInTheDocument();
+  });
 });
 
 describe('dashboard page', () => {
   it('uses full statistics for cards and charts while drawing a bounded sample', async () => {
-    const stat = { count:2101,scored:2101,scoreSum:147070,a:0,tokens:21010,cost:4202,min:60,max:80,medianTokens:10 };
+    const stat = { count:2101,scored:2101,scoreSum:147070,a:0,tokens:21010,cost:4202,min:60,max:80,medianTokens:10,doneCount:2101,doingCount:0,doneScored:2101,doneScoreSum:147070,doneCost:4202,doneA:0,privateCount:0,excludedAdminCount:0 };
     fakeApi({
       'GET /api/dashboard':()=>({status:200,body:summary(30)}),
       'GET /api/dashboard/hourly':()=>({status:200,body:hourly}),
-      'GET /api/dashboard/tasks':()=>({status:200,body:{items:[{...feed.items[0],tokens:10,cost:2,score:70,grade:'B'}],statistics:{total:stat,days:[{...stat,date:'2026-11-09'}],types:[{...stat,type:'产品能力'}],members:[{...stat,memberId:'m-yao'}],memberDays:[{...stat,memberId:'m-yao',date:'2026-11-09'}],dayTypes:[{date:'2026-11-09',type:'产品能力',count:2101}],grades:[{grade:'B',count:2101,tokens:21010}]}}}),
+      'GET /api/dashboard/okr':()=>({status:200,body:okrCompany}),
+      'GET /api/dashboard/tasks':()=>({status:200,body:{items:[{...feed.items[0],tokens:10,cost:2,score:70,grade:'B'}],statistics:{total:stat,days:[{...stat,date:'2026-11-09'}],types:[{...stat,type:'产品能力'}],projects:[{...stat,project:'boss-ai'}],members:[{...stat,memberId:'m-yao'}],memberDays:[{...stat,memberId:'m-yao',date:'2026-11-09'}],memberProjects:[{...stat,memberId:'m-yao',project:'boss-ai'}],dayTypes:[{date:'2026-11-09',type:'产品能力',count:2101,doneCount:2101,doneScoreSum:147070}],grades:[{grade:'B',count:2101,tokens:21010}]}}}),
     });
     renderWith(<DashboardPage />);
-    await screen.findByText('2101 项任务 · 他人的私人事务不计入');
-    expect(screen.getByText('任务',{selector:'.metric>span'}).closest('.metric')).toHaveTextContent('2101项');
-    expect(screen.getByText('平均价值分',{selector:'.metric>span'}).closest('.metric')).toHaveTextContent('70');
+    await screen.findByText(/2101 项已完成工作任务 · 总分 14,707 分/);
+    expect(screen.getByText('已完成任务',{selector:'.metric>span'}).closest('.metric')).toHaveTextContent('2101项');
+    expect(screen.getByText('任务价值总分',{selector:'.metric>span'}).closest('.metric')).toHaveTextContent('14,707分');
+    expect(screen.getByText('任务价值总分',{selector:'.metric>span'}).closest('.metric')).toHaveTextContent('均分 7 / 10');
     expect(screen.getByRole('img',{name:'已评估任务'})).toHaveTextContent('2101 项');
     expect(screen.getByText(/展示 1 \/ 2101 项/)).toBeInTheDocument();
     expect(screen.getByRole('img',{name:'任务树状图'})).toHaveTextContent('其他 2100 项');
@@ -77,6 +224,7 @@ describe('dashboard page', () => {
         : { status: 200, body: summary(30, refreshed ? [member('m-agent', '巡检 Agent', 'agent', 30, 0)] : undefined) },
       'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
       'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
+      'GET /api/dashboard/okr': call => refreshed && call.path.includes('members=') ? { status: 404, body: {} } : { status: 200, body: call.path.includes('members=') ? okrPersonal : okrCompany },
       'POST /api/collector/sync': () => { refreshed = true; return { status: 200, body: { rejected: 0 } }; },
       'GET /api/digests': () => ({ status: 200, body: { date: '2026-11-09', member: { id: ADMIN_ME.member.id }, digest: { status: 'confirmed' } } }),
     });
@@ -98,6 +246,7 @@ describe('dashboard page', () => {
       'POST /api/digests/generate': () => { updated = true; return { status: 200, body: {} }; },
       'GET /api/dashboard': call => ({ status: 200, body: summary(call.path.includes('days=14') ? 14 : call.path.includes('days=30') ? 30 : 7) }),
       'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
+      'GET /api/dashboard/okr': call => ({ status: 200, body: call.path.includes('members=') ? okrPersonal : okrCompany }),
       'GET /api/dashboard/tasks': () => ({ status: 200, body: updated ? { items: [{ ...feed.items[0], score: 95 }] } : feed }),
     });
     renderWith(<DashboardPage />);
@@ -112,11 +261,11 @@ describe('dashboard page', () => {
       ['POST', '/api/collector/sync'], ['GET', '/api/digests'], ['POST', '/api/digests/generate'],
     ]);
     expect(calls.find(call => call.path === '/api/digests/generate')?.body).toEqual({ date: '2026-11-09', memberId: ADMIN_ME.member.id });
-    expect(calls.slice(before + 3).map(call => call.path).sort()).toEqual(['/api/dashboard?days=7', '/api/dashboard?days=14&members=m-yao', '/api/dashboard/hourly?members=m-yao', '/api/dashboard/tasks?days=14&members=m-yao'].sort());
+    expect(calls.slice(before + 3).map(call => call.path).sort()).toEqual(['/api/dashboard?days=7', '/api/dashboard?days=14&members=m-yao', '/api/dashboard/hourly?members=m-yao', '/api/dashboard/okr?days=14&members=m-yao', '/api/dashboard/tasks?days=14&members=m-yao'].sort());
     expect(screen.getByRole('button', { name: '14 天' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Acme 管理员' })).toHaveClass('on');
     expect(screen.getByRole('button', { name: '按小时' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('平均价值分', { selector: '.metric > span' }).closest('.metric')!.querySelector('strong')).toHaveTextContent('95');
+    expect(screen.getByText('任务价值总分', { selector: '.metric > span' }).closest('.metric')!.querySelector('strong')).toHaveTextContent('9.5分');
   });
 
   it('keeps charts visible and waits for all resources after partial failures', async () => {
@@ -124,6 +273,7 @@ describe('dashboard page', () => {
     fakeApi({
       'GET /api/dashboard': () => ({ status: 200, body: summary(30) }),
       'GET /api/dashboard/hourly': () => failing ? { status: 500, body: {} } : { status: 200, body: hourly },
+      'GET /api/dashboard/okr': () => ({ status: 200, body: okrCompany }),
       'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
       'POST /api/collector/sync': () => ({ status: 200, body: { rejected: 0 } }),
       'GET /api/digests': () => ({ status: 200, body: { date: '2026-11-09', member: { id: ADMIN_ME.member.id }, digest: null } }),
@@ -146,6 +296,7 @@ describe('dashboard page', () => {
     fakeApi({
       'GET /api/dashboard': () => denied ? { status: 403, body: {} } : { status: 200, body: summary(30) },
       'GET /api/dashboard/hourly': () => denied ? { status: 403, body: {} } : { status: 200, body: hourly },
+      'GET /api/dashboard/okr': () => denied ? { status: 403, body: {} } : { status: 200, body: okrCompany },
       'GET /api/dashboard/tasks': () => denied ? { status: 403, body: {} } : { status: 200, body: feed },
       'POST /api/collector/sync': () => ({ status: 200, body: { rejected: 0 } }),
       'GET /api/digests': () => ({ status: 200, body: { date: '2026-11-09', member: { id: ADMIN_ME.member.id }, digest: { status: 'confirmed' } } }),
@@ -163,6 +314,7 @@ describe('dashboard page', () => {
     const { calls } = fakeApi({
       'GET /api/dashboard': () => ({ status: 200, body: summary(30) }),
       'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
+      'GET /api/dashboard/okr': () => ({ status: 200, body: okrCompany }),
       'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
       'POST /api/collector/sync': () => ({ status: 200, body: { rejected: 0 } }),
       'GET /api/digests': () => ({ status: 200, body: { date: '2026-11-09', member: { id: 'other' }, digest: null } }),
@@ -183,6 +335,7 @@ describe('dashboard page', () => {
       'GET /api/dashboard?days=14&members=m-yao': () => ({ status: 200, body: summary(14, [member('m-yao', 'Acme 管理员', 'human', 14, 2)]) }),
       'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
       'GET /api/dashboard/hourly?members=m-yao': () => ({ status: 200, body: hourly }),
+      'GET /api/dashboard/okr': call => ({ status: 200, body: call.path.includes('members=m-yao') ? okrPersonal : okrCompany }),
       'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
     });
   }
@@ -198,13 +351,14 @@ describe('dashboard page', () => {
     expect(screen.getByText('今日 · 截至 14:42')).toBeInTheDocument();
     expect(await screen.findByRole('img', { name: '任务价值趋势' })).toBeInTheDocument();
     for (const name of ['任务树状图', '价值与消耗']) expect(screen.getByRole('img', { name })).toBeInTheDocument();
-    const avg = screen.getByText('平均价值分', { selector: '.metric > span' }).closest('.metric')!;
-    expect(within(avg as HTMLElement).getByText('75')).toBeInTheDocument();
+    const avg = screen.getByText('任务价值总分', { selector: '.metric > span' }).closest('.metric')!;
+    expect(within(avg as HTMLElement).getByText('15')).toBeInTheDocument();
+    expect(within(avg as HTMLElement).getByText('均分 7.5 / 10')).toBeInTheDocument();
     const share = screen.getByText('A 级任务占比', { selector: '.metric > span' }).closest('.metric')!;
     expect(within(share as HTMLElement).getByText('50.0%')).toBeInTheDocument();
     expect(screen.getByText('未分类', { selector: '.tt-row span' })).toBeInTheDocument();
     expect(screen.getByText('gpt-6.1-sol', { selector: '.hbar-name' })).toBeInTheDocument();
-    const table = screen.getByRole('columnheader', { name: '30 天 Token' }).closest('table')!;
+    const table = screen.getByRole('columnheader', { name: '近 30 天 Token' }).closest('table')!;
     expect(within(table).getByText('巡检 Agent')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '导出' })).toBeDisabled();
   });
@@ -219,6 +373,7 @@ describe('dashboard page', () => {
     expect(calls.map(call => call.path)).toContain('/api/dashboard?days=14&members=m-yao');
     await userEvent.click(await screen.findByRole('button', { name: '按小时' }));
     expect(await screen.findByText('Acme 管理员 · Claude Code + Codex · 近 7 天，按小时')).toBeInTheDocument();
+    expect(screen.getByText('近 7 天分时汇总')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /6 小时均值/ })).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(screen.getByRole('button', { name: /6 小时均值/ }));
     expect(screen.getByRole('button', { name: /6 小时均值/ })).toHaveAttribute('aria-pressed', 'false');
@@ -233,6 +388,123 @@ describe('dashboard page', () => {
     const tip = screen.getByRole('tooltip', { hidden: true });
     expect(tip.textContent).toContain('总 Token');
     expect(tip.textContent).toContain('缓存命中率');
+  });
+
+  it('renders the upgraded Lumen analytics visualizations from real data', async () => {
+    api();
+    renderWith(<DashboardPage />);
+    expect(await screen.findByRole('img', { name: '综合效能仪表盘' })).toBeInTheDocument();
+    for (const name of [
+      '三维效能环',
+      '等价成本拆解瀑布图',
+      '前后半程趋势对比',
+      '区间偏离分布',
+      '任务质量百格图',
+      '核心效能基准子弹图',
+      '多维效能雷达图',
+      '任务类型价值分区间',
+      '任务类型投入玫瑰图',
+      '24 小时活跃分布',
+      '星期活跃节奏',
+      '成员多维效能矩阵',
+      '今日与日均对比',
+    ]) {
+      expect(screen.getByRole('img', { name })).toBeInTheDocument();
+    }
+    const sectionNav = screen.getByRole('navigation', { name: '看板分区导航' });
+    expect(within(sectionNav).getByRole('link', { name: /综合概览/ })).toBeInTheDocument();
+    expect(within(sectionNav).getByRole('link', { name: /目标与指导/ })).toBeInTheDocument();
+    expect(within(sectionNav).getByRole('link', { name: /核心趋势/ })).toBeInTheDocument();
+    expect(within(sectionNav).getByRole('link', { name: /成员全景/ })).toBeInTheDocument();
+  });
+
+  it('integrates company OKR in team view and switches to personal OKR when selecting a member or quarter', async () => {
+    const { calls } = api();
+    renderWith(<DashboardPage />);
+    expect(await screen.findByRole('link', { name: '提升 GEO 规模化交付能力' })).toBeInTheDocument();
+    expect(screen.getByText('公司 OKR 达成度')).toBeInTheDocument();
+    expect(screen.getByText('Token 目标聚焦度')).toBeInTheDocument();
+    expect(screen.getByText('关键任务「完成模板校验」已受阻且逾期 4 天')).toBeInTheDocument();
+    // 成员对比表展示个人 OKR 达成度与目标聚焦度
+    const memberRow = screen.getByRole('row', { name: /Acme 管理员.*¥/ });
+    expect(memberRow).toHaveTextContent('75%');
+    expect(memberRow).toHaveTextContent('69%');
+
+    // 点击成员后切换为个人 OKR 视角
+    await userEvent.click(screen.getByRole('button', { name: 'Acme 管理员' }));
+    expect(await screen.findByRole('link', { name: '提升个人 AI 工程效率' })).toHaveAttribute('href', '/okr/objectives/obj-p1?period=2026%20Q4');
+    expect(screen.getByText('个人 OKR 达成度')).toBeInTheDocument();
+    expect(calls.map(c => c.path)).toContain('/api/dashboard/okr?days=30&members=m-yao');
+
+    // 切换 OKR 季度应触发带 period 参数的新请求
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'OKR 季度' }), '2026 Q3');
+    expect(calls.some(c => c.path.includes('/api/dashboard/okr') && c.path.includes('period=2026%20Q3'))).toBe(true);
+
+    // 未关联 OKR 横幅按钮应跳转至关键任务页（而非无关联入口的 /tasks）
+    expect(screen.getByRole('link', { name: /去关键任务关联/ })).toHaveAttribute('href', '/key-tasks?period=2026%20Q4');
+  });
+
+  it('fuses OKR core KPIs into the top hero and omits verbose hero copy and overview card subtitles in both team and member views', async () => {
+    api();
+    const { container } = renderWith(<DashboardPage />);
+    expect(await screen.findByRole('img', { name: '综合效能仪表盘' })).toBeInTheDocument();
+
+    const checkCleanOverview = (okrLabel: string) => {
+      const hero = container.querySelector('.lumen-hero') as HTMLElement;
+      expect(hero).toBeInTheDocument();
+      // 顶部不再渲染冗长结论标题、总结段落和「结论」标签
+      expect(hero.querySelector('.lumen-hero-title')).toBeNull();
+      expect(hero.querySelector('.lumen-hero-desc')).toBeNull();
+      // 顶部融合 OKR 核心指标与 AI 投入产出核心指标
+      for (const label of [okrLabel, 'Token 目标聚焦度', '目标对齐成本', '任务目标对齐率', '关键任务推进', '日报日志沉淀', 'Token 消耗', '等价成本', '已完成任务', '任务价值总分', 'A 级任务占比', '单任务成本']) {
+        expect(within(hero).getByText(label)).toBeInTheDocument();
+      }
+      // 01 目标与指导区不重复渲染顶部已融合的 6 项汇总卡片
+      expect(container.querySelector('.okr-dash-summary')).toBeNull();
+      // 概览三联图去掉冗余副标题，仅保留结论标题与口径提示
+      expect(screen.queryByText('缓存效率 · 平均价值分 · A 级产出率')).not.toBeInTheDocument();
+      expect(screen.queryByText('按评估保存的等级线统计')).not.toBeInTheDocument();
+      expect(screen.queryByText('等价成本按计费分项累进至总成本')).not.toBeInTheDocument();
+    };
+
+    checkCleanOverview('公司 OKR 达成度');
+
+    // 切换到个人成员视图，同样去掉冗长文字并切换为个人 OKR 核心指标
+    await userEvent.click(screen.getByRole('button', { name: 'Acme 管理员' }));
+    await screen.findByText('个人 OKR 达成度');
+    checkCleanOverview('个人 OKR 达成度');
+  });
+
+  it('reconciles unaligned OKR tokens in the allocation donut and renders Agent execution view without personal OKR prompt', async () => {
+    const okrAgent = {
+      ...okrPersonal,
+      scopeLabel: 'Agent 执行视角 · 巡检 Agent',
+      targetMember: { id: 'm-agent', name: '巡检 Agent', kind: 'agent' as const },
+      kpis: {
+        ...okrPersonal.kpis,
+        objectiveCount: 0, krCount: 0, avgProgress: null, progressGap: null,
+        activeKeyTasks: 2, doneKeyTasks: 1, attentionCount: 0,
+        totalTaskTokens: 1_000_000, alignedTokens: 600_000, unlinkedTokens: 250_000,
+        otherPeriodAlignedTasks: 1, otherPeriodAlignedTokens: 150_000, otherPeriodAlignedCost: 50,
+      },
+      objectives: [],
+      supportingObjectives: okrCompany.objectives,
+      guidance: [],
+    };
+    fakeApi({
+      'GET /api/dashboard': () => ({ status: 200, body: summary(30, [member('m-agent', '巡检 Agent', 'agent', 30, 1)]) }),
+      'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
+      'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
+      'GET /api/dashboard/okr': () => ({ status: 200, body: okrAgent }),
+    });
+    renderWith(<DashboardPage />);
+    expect(await screen.findByText('Agent 任务完成率')).toBeInTheDocument();
+    expect(screen.getByText(/不单独设立个人 OKR/)).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '前往创建 OKR' })).not.toBeInTheDocument();
+    // 环图同时展示 参与的公司/团队 OKR、其他季度 OKR、未关联 OKR，严格 100% 对账
+    expect(screen.getByText('参与的公司/团队 OKR')).toBeInTheDocument();
+    expect(screen.getByText('其他季度 OKR')).toBeInTheDocument();
+    expect(screen.getByText('未关联 OKR', { selector: '.donut-legend span' })).toBeInTheDocument();
   });
 
   it('reports a failed load', async () => {
@@ -389,7 +661,7 @@ describe('overview page', () => {
     await userEvent.click(screen.getByRole('button', { name: '刷新数据' }));
     expect(await screen.findByText('数据已刷新')).toBeInTheDocument();
     expect(screen.getByText('今日团队 Token').closest('.metric')!.querySelector('strong')).toHaveTextContent('27.4万');
-    expect(screen.getByText('今日任务').closest('.metric')!.querySelector('strong')).toHaveTextContent('1');
+    expect(screen.getByText('今日完成任务').closest('.metric')!.querySelector('strong')).toHaveTextContent('1项');
     expect(screen.getByText('5 项任务待评估')).toBeInTheDocument();
     expect(screen.queryByText('巡检 Agent')).not.toBeInTheDocument();
     for (const path of ['/api/dashboard?days=7', '/api/dashboard/tasks?days=7', '/api/overview']) {
@@ -569,5 +841,70 @@ describe('overview page', () => {
     renderWith(<OverviewPage />);
     expect(await screen.findByText('需要关注事项加载失败，请稍后重试')).toBeInTheDocument();
     expect(screen.getByText('Acme 管理员')).toBeInTheDocument();
+  });
+
+  it('uses distinct keys when a member has multiple gateway discrepancies across models', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    overviewApi({
+      'GET /api/dashboard?days=7': () => ({ status: 200, body: summary(7) }),
+      'GET /api/overview': () => extra([
+        { kind: 'gateway', memberId: 'm-yao', name: 'Acme 管理员', date: '2026-11-09', model: 'gpt-5', difference: '1200' },
+        { kind: 'gateway', memberId: 'm-yao', name: 'Acme 管理员', date: '2026-11-09', model: 'claude-sonnet', difference: '800' },
+      ]),
+    });
+    renderWith(<OverviewPage />);
+    expect(await screen.findByText(/gpt-5/)).toBeInTheDocument();
+    expect(screen.getByText(/claude-sonnet/)).toBeInTheDocument();
+    expect(errorSpy.mock.calls.flat().join(' ')).not.toContain('same key');
+    errorSpy.mockRestore();
+  });
+
+  it('switches between analytics and team overview tabs in DashboardPage for team users and hides the tab for employees', async () => {
+    const { calls } = fakeApi({
+      'GET /api/dashboard': () => ({ status: 200, body: summary(30) }),
+      'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
+      'GET /api/dashboard/okr': () => ({ status: 200, body: okrCompany }),
+      'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
+      'GET /api/overview': () => extra(),
+    });
+    const { unmount } = render(
+      <AuthContext.Provider value={{ me: ADMIN_ME, signOut: async () => {}, refresh: async () => {} }}>
+        <MemoryRouter initialEntries={['/dashboard']}>
+          <Routes><Route path="/dashboard" element={<DashboardPage />} /><Route path="/digest" element={<Where />} /></Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    const tabs = screen.getByRole('tablist', { name: '数据看板视图' });
+    expect(within(tabs).getByRole('tab', { name: '数据分析' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(tabs).getByRole('tab', { name: '团队总览' })).toHaveAttribute('aria-selected', 'false');
+    expect(calls.some(call => call.path === '/api/overview')).toBe(false);
+
+    await userEvent.click(within(tabs).getByRole('tab', { name: '团队总览' }));
+    expect(within(tabs).getByRole('tab', { name: '团队总览' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('今日团队 Token')).toBeInTheDocument();
+    expect(calls.some(call => call.path === '/api/overview')).toBe(true);
+
+    await userEvent.click(within(tabs).getByRole('tab', { name: '数据分析' }));
+    expect(within(tabs).getByRole('tab', { name: '数据分析' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByRole('heading', { level: 2, name: '综合概览' })).toBeInTheDocument();
+    unmount();
+
+    const staffCalls = fakeApi({
+      'GET /api/dashboard': () => ({ status: 200, body: summary(30) }),
+      'GET /api/dashboard/hourly': () => ({ status: 200, body: hourly }),
+      'GET /api/dashboard/okr': () => ({ status: 200, body: okrPersonal }),
+      'GET /api/dashboard/tasks': () => ({ status: 200, body: feed }),
+      'GET /api/overview': () => ({ status: 403, body: {} }),
+    }).calls;
+    render(
+      <AuthContext.Provider value={{ me: STAFF_ME, signOut: async () => {}, refresh: async () => {} }}>
+        <MemoryRouter initialEntries={['/dashboard?tab=overview']}>
+          <Routes><Route path="/dashboard" element={<DashboardPage />} /></Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>,
+    );
+    expect(screen.queryByRole('tablist', { name: '数据看板视图' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 2, name: '综合概览' })).toBeInTheDocument();
+    expect(staffCalls.some(call => call.path === '/api/overview')).toBe(false);
   });
 });

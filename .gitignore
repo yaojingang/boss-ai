@@ -19,3 +19,6 @@ playwright-report/
 # 采集器打包时从根目录复制的许可证。
 /apps/collector/LICENSE
 /apps/collector/NOTICE
+# 由 scripts/build-admin-cli.mjs 与 scripts/build-report-cli.mjs 生成的独立 CLI 产物
+/skills/boss-admin/scripts/boss-admin.mjs
+/skills/boss-report/scripts/boss-report.mjs

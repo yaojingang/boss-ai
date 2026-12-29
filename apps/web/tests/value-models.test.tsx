@@ -15,7 +15,7 @@ describe('value model page', () => {
     expect(await screen.findByText('v1 · 生效中', { selector: 'span' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '评估维度' })).toBeInTheDocument();
     expect(screen.getByText('30%')).toBeInTheDocument();
-    expect(screen.getByText('≥ 80')).toBeInTheDocument();
+    expect(screen.getByText('≥ 8')).toBeInTheDocument();
     expect(screen.getByText('尚未设置重点项目')).toBeInTheDocument();
   });
 
@@ -31,9 +31,9 @@ describe('value model page', () => {
     const strategy = screen.getByLabelText('战略契合权重');
     await userEvent.clear(strategy); await userEvent.type(strategy, '25');
     const bandA = screen.getByLabelText('A 级最低分');
-    await userEvent.clear(bandA); await userEvent.type(bandA, '50');
+    await userEvent.clear(bandA); await userEvent.type(bandA, '5');
     expect(screen.getByRole('button', { name: '保存并生效' })).toBeDisabled();
-    await userEvent.clear(bandA); await userEvent.type(bandA, '95');
+    await userEvent.clear(bandA); await userEvent.type(bandA, '9.5');
     const projects = screen.getByLabelText('重点项目，一行一个');
     await userEvent.type(projects, 'Acme{enter}Acme');
     expect(screen.getByRole('button', { name: '保存并生效' })).toBeDisabled();
@@ -76,6 +76,18 @@ describe('value model page', () => {
     await userEvent.click(await screen.findByRole('button', { name: '编辑模型' }));
     await userEvent.click(screen.getByRole('button', { name: '取消' }));
     expect(screen.queryByLabelText('商业关联权重')).not.toBeInTheDocument();
+  });
+
+  it('rejects 2-decimal grade band input instead of silently rounding', async () => {
+    fakeApi({ 'GET /api/value-models': () => ({ status: 200, body: view() }) });
+    render(<ValueModelsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: '编辑模型' }));
+    const input = screen.getByLabelText('A 级最低分');
+    await userEvent.clear(input);
+    await userEvent.type(input, '8.55');
+    expect(input).toHaveValue('8.55');
+    expect(screen.getByRole('button', { name: '保存并生效' })).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent('最多 1 位小数');
   });
 
   it('hides write controls for read-only members and reports write failures', async () => {

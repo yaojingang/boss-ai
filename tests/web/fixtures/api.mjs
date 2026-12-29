@@ -15,6 +15,30 @@ export const ROLES = [
 
 const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: body === undefined ? '' : JSON.stringify(body) });
 
+const ROLE_PERMISSIONS = {
+  employee: ['boss.self.edit_digest', 'boss.self.view'],
+  department_lead: ['boss.assessment.review', 'boss.team.view', 'boss.team.view_prompts'],
+  boss: ['boss.assessment.review', 'boss.team.view', 'boss.team.view_prompts'],
+  system_admin: ['boss.members.manage', 'boss.model.manage', 'boss.push.manage', 'boss.skills.manage', 'boss.sources.manage'],
+};
+
+function meFor(member, grants) {
+  if (member.id === ADMIN_ME.member.id) return ADMIN_ME;
+  const roles = ['employee', ...member.roles];
+  const permissions = [...new Set(roles.flatMap(role => ROLE_PERMISSIONS[role] ?? []))].sort();
+  const managedDepartments = (grants[member.id] ?? [])
+    .filter(grant => grant.role === 'department_lead' && grant.department)
+    .map(grant => grant.department);
+  return {
+    member: { id: member.id, name: member.name, email: member.email, kind: member.kind },
+    department: member.department,
+    managedDepartments,
+    org: ADMIN_ME.org,
+    roles,
+    permissions,
+  };
+}
+
 /**
  * 页面主流程用的内存接口：登录、成员、部门、授权。真实接口行为由 PostgreSQL 集成测试覆盖。
  * 修改请求必须带 X-CSRF-Token，否则返回 403，与服务端一致。
@@ -22,6 +46,10 @@ const json = (route, status, body) => route.fulfill({ status, contentType: 'appl
 export async function installFakeApi(page, { signedIn = false } = {}) {
   const state = {
     signedIn,
+    currentMe: signedIn ? ADMIN_ME : null,
+    password: 'admin password 1',
+    passwords: { 'owner@example.com': 'admin password 1' },
+    adminPath: '/',
     departments: [{ id: 'd-rd', name: '研发部', parentId: null, memberCount: 0 }],
     members: [{ id: ADMIN_ME.member.id, kind: 'human', name: 'Acme 管理员', email: 'owner@example.com', status: 'active', department: null, owner: null, roles: ['boss', 'system_admin'], account: { status: 'active' } }],
     grants: {},
@@ -36,21 +64,49 @@ export async function installFakeApi(page, { signedIn = false } = {}) {
     const path = url.pathname;
     const body = request.postData() ? JSON.parse(request.postData()) : undefined;
 
+    if (path === '/api/auth/login-options' && method === 'GET') return json(route, 200, { liekan: false });
     if (path === '/api/auth/login' && method === 'POST') {
-      if (body.email !== 'owner@example.com' || body.password !== 'admin password 1') return json(route, 401, { error: 'INVALID_CREDENTIALS' });
+      const email = String(body.email ?? '').trim().toLowerCase();
+      const expected = state.passwords[email];
+      const member = state.members.find(item => item.email?.toLowerCase() === email && item.status === 'active');
+      if (!expected || !member || body.password !== expected) return json(route, 401, { error: 'INVALID_CREDENTIALS' });
       state.signedIn = true;
+      state.currentMe = meFor(member, state.grants);
       return route.fulfill({
-        status: 200, contentType: 'application/json', body: JSON.stringify(ADMIN_ME),
+        status: 200, contentType: 'application/json', body: JSON.stringify(state.currentMe),
         headers: { 'Set-Cookie': 'boss_csrf=csrf-test-token; Path=/; SameSite=Strict' },
       });
     }
-    if (!state.signedIn) return json(route, 401, { error: 'UNAUTHENTICATED' });
+    if (!state.signedIn || !state.currentMe) return json(route, 401, { error: 'UNAUTHENTICATED' });
     if (method !== 'GET' && !csrfOk(request)) return json(route, 403, { error: 'CSRF_INVALID' });
 
-    if (path === '/api/me') return json(route, 200, ADMIN_ME);
+    if (path === '/api/me') return json(route, 200, state.currentMe);
+    if (path === '/api/auth/password' && method === 'PUT') {
+      const email = state.currentMe.member.email?.toLowerCase();
+      if (!email || body.currentPassword !== state.passwords[email]) return json(route, 422, { error: 'INVALID_CURRENT_PASSWORD' });
+      state.passwords[email] = body.newPassword;
+      if (email === 'owner@example.com') state.password = body.newPassword;
+      return json(route, 204);
+    }
+    if (path === '/api/site' && method === 'GET') return json(route, 200, { adminPath: state.adminPath, locked: false });
+    if (path === '/api/site/admin-path' && method === 'PUT') {
+      state.adminPath = body.adminPath;
+      return json(route, 200, { adminPath: state.adminPath, locked: false });
+    }
     if (path === '/api/auth/logout') {
       state.signedIn = false;
+      state.currentMe = null;
       return json(route, 204);
+    }
+    if (path === '/api/digests' && method === 'GET') {
+      return json(route, 200, {
+        member: { id: state.currentMe.member.id, name: state.currentMe.member.name, department: state.currentMe.department?.name ?? null },
+        date: '2026-11-13', dates: ['2026-11-13'], digestDates: [], asOf: null,
+        push: { memberDigest: { enabled: false, time: '23:30' }, delivery: 'not_connected' },
+        digest: null, tasks: [], hiddenPrivate: 0,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, codex: 0, claudeCode: 0, sessions: 0, humanSessions: 0, subAgentSessions: 0, projects: [], hours: Array(24).fill(0) },
+        canEdit: true, canReview: false,
+      });
     }
     if (path === '/api/roles') return json(route, 200, ROLES);
     if (path === '/api/departments' && method === 'GET') return json(route, 200, state.departments);
@@ -68,6 +124,7 @@ export async function installFakeApi(page, { signedIn = false } = {}) {
         department: department && { id: department.id, name: department.name }, owner: null, roles: [],
         account: body.password ? { status: 'active' } : 'none',
       };
+      if (body.email && body.password) state.passwords[body.email.toLowerCase()] = body.password;
       if (department) department.memberCount += 1;
       state.members.push(member);
       return json(route, 201, member);

@@ -5,19 +5,19 @@ export interface BootstrapInput {
   readonly orgName: string;
   readonly timezone?: string;
   readonly adminName: string;
-  readonly adminEmail: string;
+  readonly adminEmail?: string;
   readonly password: string;
 }
 
 /**
  * 受控首管理员命令：只能用库所有者连接执行，且只能执行一次（当前部署只启用一个组织）。
- * 在同一事务内创建组织、首位成员、老板与系统管理员授权、登录账号和审计记录。
+ * 在同一事务内创建组织、首位成员、老板与系统管理员授权、登录账号和审计记录；未指定登录名时默认为 admin。
  */
 export async function bootstrapOrganization(ownerPool: ConnectionPool, input: BootstrapInput): Promise<{ orgId: string; memberId: string }> {
   const problem = checkPasswordPolicy(input.password);
   if (problem) throw new Error(problem);
   const hash = await hashPassword(input.password);
-  const email = input.adminEmail.trim().toLowerCase();
+  const email = (input.adminEmail ?? 'admin').trim().toLowerCase() || 'admin';
   return withConnectionTransaction(ownerPool, async client => {
     await client.query('LOCK TABLE boss.orgs IN EXCLUSIVE MODE');
     if ((await client.query('SELECT 1 FROM boss.orgs LIMIT 1')).rowCount) throw new Error('ALREADY_BOOTSTRAPPED');

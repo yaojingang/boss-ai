@@ -70,6 +70,48 @@ test('recovers from a pairing failure and generates a code on the collector page
   await expect(page.locator('pre.code')).toContainText('skill install codex');
   await expect(page.locator('pre.code')).toContainText('start --every 15m');
   await expect(page.getByText(/项目目录在本机设置/)).toBeVisible();
+  await expect(page.getByLabel('一键装配命令')).toContainText('boss-collector setup K7F2-9QXD --server http://127.0.0.1:5199');
+});
+
+test('configures device directories and local keywords on the collector page', async ({ page }) => {
+  await installFakeApi(page, { signedIn: true });
+  await page.context().addCookies([{ name: 'boss_csrf', value: 'csrf-test-token', url: 'http://127.0.0.1:5199' }]);
+  let policy = {
+    version: 1,
+    mode: 'selected',
+    enabledProjectKeys: ['1111111111111111'],
+    excludeKeywords: [],
+    mixedProjectRules: [],
+    globalIncludeKeywords: [],
+  };
+  await page.route('**/api/collector', route => json(route, 200, {
+    member: { id: 'm-1', name: 'Acme 管理员' },
+    devices: [{
+      id: 'd-1', name: 'Acme MacBook', platform: 'darwin',
+      pairedAt: '2026-11-09T08:00:00Z', lastSeenAt: '2026-11-09T08:30:00Z', lastSyncAt: '2026-11-09T08:30:00Z',
+      heartbeatAt: '2026-11-09T08:30:00Z', health: 'online', collectorVersion: '0.1.0',
+      policyVersion: policy.version, policySyncedVersion: 1, canManagePolicy: true, policy,
+      discoveredProjects: [
+        { projectKey: '1111111111111111', displayName: 'boss-ai', sessionCount: 10, lastActivityAt: '2026-11-09T08:30:00Z' },
+        { projectKey: '2222222222222222', displayName: 'work / docs', sessionCount: 5, lastActivityAt: '2026-11-09T08:20:00Z' },
+      ],
+    }],
+    tools: [{ tool: 'codex', sessionsToday: 2, tokensToday: 10000, lastActivityAt: '2026-11-09T08:30:00Z' }, { tool: 'claude_code', sessionsToday: 0, tokensToday: 0, lastActivityAt: null }],
+  }));
+  await page.route('**/api/devices/d-1/policy', route => {
+    expect(route.request().method()).toBe('PATCH');
+    expect(route.request().headers()['x-csrf-token']).toBe('csrf-test-token');
+    const body = route.request().postDataJSON();
+    policy = { ...body, version: policy.version + 1 };
+    return json(route, 200, policy);
+  });
+  await page.goto('/collectors');
+  await expect(page.getByText('在线运行中')).toBeVisible();
+  await page.getByRole('checkbox', { name: /work \/ docs/ }).check();
+  await page.getByRole('button', { name: '填入建议排除词' }).click();
+  await page.getByRole('button', { name: '保存采集规则' }).click();
+  await expect(page.getByText(/采集规则已保存/)).toBeVisible();
+  await expect(page.getByText('待设备同步 v2')).toBeVisible();
 });
 
 test('keeps the usage page within a 375px viewport', async ({ page }) => {

@@ -41,21 +41,23 @@ services:
   bootstrap:
     <<: *app
     user: '0'
+    cap_add: [CHOWN]
     restart: 'no'
     command: [node, scripts/compose-bootstrap.mjs]
     env_file: ["${BOSS_INSTALL_DIR:-.local/dev/standalone}/owner.env"]
     environment:
-      BOSS_ADMIN_EMAIL: ${BOSS_ADMIN_EMAIL:?Fill .env and run npm run deploy:setup}
+      BOSS_ADMIN_EMAIL: ${BOSS_ADMIN_EMAIL:-admin}
       BOSS_ADMIN_NAME: ${BOSS_ADMIN_NAME:-管理员}
       BOSS_ORG_NAME: ${BOSS_ORG_NAME:-示例团队}
       BOSS_DEMO_DATA: ${BOSS_DEMO_DATA:-off}
-    volumes: [public-data:/srv/public]
+    volumes: [public-data:/srv/public, web-live-data:/srv/web-live]
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
   api:
     <<: *app
     env_file: ["${BOSS_INSTALL_DIR:-.local/dev/standalone}/api.env"]
+    volumes: [web-live-data:/srv/web-live]
     depends_on:
       bootstrap: {condition: service_completed_successfully}
     networks:
@@ -79,6 +81,7 @@ services:
       - ${BOSS_INSTALL_DIR:-.local/dev/standalone}/nginx:/etc/nginx/conf.d:ro
       - ${BOSS_INSTALL_DIR:-.local/dev/standalone}/tls:/etc/nginx/tls:ro
       - public-data:/srv/public:ro
+      - web-live-data:/srv/public/web-live:ro
       - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
     networks: [backend]
     depends_on:
@@ -102,5 +105,6 @@ volumes:
   postgres-data:
   redis-data:
   public-data:
+  web-live-data:
 networks:
   backend:

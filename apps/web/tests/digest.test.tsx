@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { AuthContext } from '../src/auth.js';
 import { DigestPage } from '../src/digest.js';
+import { computeSyncPercent, createInitialSyncProgress } from '../src/digest-sync-modal.js';
 import { TasksPage } from '../src/tasks.js';
 import { ADMIN_ME, fakeApi, STAFF_ME } from './fake-api.js';
 
@@ -49,7 +50,7 @@ describe('digest page', () => {
     expect(calls.at(-1)?.body).toEqual({ date: '2026-11-09', memberId: ADMIN_ME.member.id });
     expect(screen.getByText('最新日志已整理。')).toBeInTheDocument();
     expect(within(screen.getByText('会话').closest('.metric') as HTMLElement).getByText('9')).toBeInTheDocument();
-    expect(within(screen.getByText('平均价值分').closest('.metric') as HTMLElement).getByText('93')).toBeInTheDocument();
+    expect(within(screen.getByText('今日任务总分').closest('.metric') as HTMLElement).getByText('9.3')).toBeInTheDocument();
   });
 
   it.each([
@@ -282,7 +283,7 @@ describe('digest page', () => {
     const status = screen.getByText('日报状态').closest('.metric') as HTMLElement;
     expect(within(status).getByText('草稿 · 23:30 推送')).toBeInTheDocument();
     expect(within(status).getByText('推送渠道未接通，到时不会发送')).toBeInTheDocument();
-    const pending = screen.getByText('任务 t2').closest('tr')!;
+    const pending = screen.getByText('任务 t2').closest('.task-log-item') as HTMLElement;
     expect(within(pending).getByText('待评估')).toBeInTheDocument();
     expect(within(pending).getByText('未分类')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: '时段用量' }).querySelectorAll('rect')).toHaveLength(24);
@@ -343,6 +344,21 @@ describe('digest page', () => {
     expect(api.calls.find(call => call.method === 'PATCH')?.body).toEqual({ private: true });
   });
 
+  it('shows an error alert and guards concurrent toggles when marking private fails', async () => {
+    let finish!: (response: Response) => void;
+    const api = digestApi({ 'GET /api/digests': () => ({ status: 200, body: view() }) });
+    api.fetchMock.mockImplementationOnce(() => Promise.resolve(new Response(JSON.stringify(view()), { status: 200 })))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    renderPage(<DigestPage />);
+    await userEvent.click(await screen.findByRole('button', { name: '标记私人事务' }));
+    const checkbox = screen.getByRole('checkbox', { name: '私人事务：任务 t1' });
+    await userEvent.click(checkbox);
+    expect(checkbox).toBeDisabled();
+    finish(new Response(JSON.stringify({ error: 'INTERNAL' }), { status: 500 }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('私人事务设置失败，请稍后重试');
+    expect(checkbox).toBeEnabled();
+  });
+
   it('lets a reviewer adjust another member’s score, and hides editing', async () => {
     const api = digestApi({
       'GET /api/digests?member=m-staff': () => ({ status: 200, body: view({ member: { id: 'm-staff', name: '研发员工', department: '研发部' }, canEdit: false, canReview: true, hiddenPrivate: 1, tasks: [task('t1', { member: { id: 'm-staff', name: '研发员工' } })] }) }),
@@ -353,10 +369,67 @@ describe('digest page', () => {
     expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '复核：任务 t1' }));
     await userEvent.clear(screen.getByLabelText('复核分'));
-    await userEvent.type(screen.getByLabelText('复核分'), '90');
+    await userEvent.type(screen.getByLabelText('复核分'), '9');
     await userEvent.type(screen.getByLabelText('复核理由'), '客户已签收');
     await userEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(api.calls.find(call => call.method === 'PUT')?.body).toEqual({ score: 90, reason: '客户已签收' });
+  });
+
+  it('groups tasks by project or type, shows monthly total score, expands AI session details, and supports incremental pending assessment', async () => {
+    const api = digestApi({
+      'GET /api/digests': () => ({
+        status: 200,
+        body: view({
+          monthSummary: {
+            month: '2026-11', from: '2026-11-01', to: '2026-11-09', effectiveDays: 9, activeDays: 5,
+            count: 20, doneCount: 18, doingCount: 1, doneScored: 18, doneScoreSum: 1350, doneScoreSum10: 135,
+            avgScore10: 7.5, doneA: 6, privateCount: 1, excludedAdminCount: 0,
+            byProject: [{ project: 'boss-ai', count: 12, doneCount: 12, doneScoreSum: 900, doneScoreSum10: 90, tokens: 500_000 }],
+            byType: [{ type: '产品能力', count: 12, doneCount: 12, doneScoreSum: 900, doneScoreSum10: 90, tokens: 500_000 }],
+          },
+          tasks: [
+            task('t1', { project: 'boss-ai', type: '产品能力', score: 85, grade: 'A', dimensions: { business: 90, completion: 85, reuse: 80, strategy: 85, efficiency: 80 } }),
+            task('t2', { project: 'geo-engine', type: '客户交付', score: 65, grade: 'B' }),
+            task('t3', { project: 'geo-engine', type: null, score: null, grade: null, reason: null }),
+          ],
+        }),
+      }),
+      'GET /api/tasks/t1/sessions': () => ({
+        status: 200,
+        body: {
+          taskId: 't1',
+          promptVisible: true,
+          items: [{
+            id: 's1', tool: 'codex', externalId: 'ext-1', parentExternalId: null, project: 'boss-ai',
+            turns: 6, startedAt: '2026-11-09T02:00:00Z', endedAt: '2026-11-09T02:40:00Z',
+            tokens: 50_000, cost: 12, taskSummary: '完成月度总分统计与分类清单升级',
+            promptSummary: '按项目分类列出所有 todo', taskStatus: 'done', nextSteps: ['补充飞书卡片'],
+          }],
+        },
+      }),
+      'POST /api/digests/generate': () => ({ status: 200, body: view() }),
+    });
+    renderPage(<DigestPage />);
+    // 月度累计条与当日 10 分制总分（8.5 + 6.5 = 15 分）
+    expect(await screen.findByText('2026 年 11 月 累计')).toBeInTheDocument();
+    expect(screen.getByText('135')).toBeInTheDocument();
+    expect(within(screen.getByText('今日任务总分').closest('.metric') as HTMLElement).getByText('15')).toBeInTheDocument();
+
+    // 切换按类型分组 & 表格视图
+    await userEvent.click(screen.getByRole('button', { name: '按类型清单' }));
+    expect(screen.getByRole('button', { name: /客户交付/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '按项目清单' }));
+
+    // 展开任务 AI 会话日志详情与五维评分
+    await userEvent.click(screen.getByRole('button', { name: '对话详情：任务 t1' }));
+    expect(await screen.findByText('完成月度总分统计与分类清单升级')).toBeInTheDocument();
+    expect(screen.getByText('价值五维评分（满分 10）')).toBeInTheDocument();
+
+    // 点击增量补评仅发送 onlyPending: true
+    await userEvent.click(screen.getByRole('button', { name: '补评待评估任务' }));
+    expect(api.calls.find(call => call.method === 'POST' && call.path === '/api/digests/generate')?.body).toEqual({
+      date: '2026-11-09', onlyPending: true,
+    });
   });
 
   it('explains when generation is rate limited', async () => {
@@ -367,6 +440,186 @@ describe('digest page', () => {
     renderPage(<DigestPage />);
     await userEvent.click(await screen.findByRole('button', { name: '重新生成' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('生成过于频繁');
+  });
+
+  it('opens a widescreen progress dialog with real-time stages and collector metrics', async () => {
+    const { fetchMock } = digestApi({
+      'GET /api/digests': () => ({ status: 200, body: view() }),
+      'POST /api/digests/generate': () => ({ status: 200, body: view({ digest: { ...digest('draft'), summary: '弹窗同步完成。' } }) }),
+    });
+    renderPage(<DigestPage />);
+    await screen.findByText('完成方案');
+    const original = fetchMock.getMockImplementation()!;
+    let synced!: (response: Response) => void;
+    let generated!: (response: Response) => void;
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input) === '/api/collector/sync') return new Promise(resolve => { synced = resolve; });
+      if (String(input) === '/api/digests/generate') return new Promise(resolve => { generated = resolve; });
+      return original(input, init);
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: '刷新数据' }));
+    const dialog = await screen.findByRole('dialog', { name: '数据实时同步进度' });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('progressbar')).toBeInTheDocument();
+    expect(within(dialog).getByText('本机日志采集')).toBeInTheDocument();
+    expect(within(dialog).getByText('拉取最新快照')).toBeInTheDocument();
+    expect(within(dialog).getByText('任务与日报更新')).toBeInTheDocument();
+    expect(within(dialog).getByText('正在采集并上传本机 AI 日志')).toBeInTheDocument();
+
+    await act(async () => {
+      synced(new Response(JSON.stringify({ sessions: 3, usageRows: 12, rejected: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    await waitFor(() => expect(within(dialog).getByText('正在识别任务价值并更新日报')).toBeInTheDocument());
+    expect(within(dialog).getByText(/3 个会话/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/12 条用量/)).toBeInTheDocument();
+
+    await act(async () => {
+      generated(new Response(JSON.stringify(view({ digest: { ...digest('draft'), summary: '弹窗同步完成。' } })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    await waitFor(() => expect(within(dialog).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100'));
+    expect(within(dialog).getByText('数据同步已完成')).toBeInTheDocument();
+    expect(screen.getByText('弹窗同步完成。')).toBeInTheDocument();
+  });
+
+  it('continues syncing asynchronously in the background after closing the modal and allows reopening progress', async () => {
+    const { fetchMock } = digestApi({
+      'GET /api/digests': () => ({ status: 200, body: view() }),
+      'POST /api/digests/generate': () => ({ status: 200, body: view({ digest: { ...digest('draft'), summary: '后台异步同步已更新。' }, usage: { ...usage, sessions: 14 } }) }),
+    });
+    renderPage(<DigestPage />);
+    await screen.findByText('完成方案');
+    const original = fetchMock.getMockImplementation()!;
+    let synced!: (response: Response) => void;
+    let generated!: (response: Response) => void;
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input) === '/api/collector/sync') return new Promise(resolve => { synced = resolve; });
+      if (String(input) === '/api/digests/generate') return new Promise(resolve => { generated = resolve; });
+      return original(input, init);
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: '刷新数据' }));
+    const dialog = await screen.findByRole('dialog', { name: '数据实时同步进度' });
+    await userEvent.click(within(dialog).getByRole('button', { name: '后台同步' }));
+    expect(screen.queryByRole('dialog', { name: '数据实时同步进度' })).not.toBeInTheDocument();
+
+    // 关闭弹窗后，页面出现后台异步进度条，并可随时重新展开弹窗
+    const reopen = screen.getByRole('button', { name: '展开进度' });
+    expect(reopen).toBeInTheDocument();
+    await userEvent.click(reopen);
+    expect(await screen.findByRole('dialog', { name: '数据实时同步进度' })).toBeInTheDocument();
+
+    // 按 Escape 再次关闭，任务仍在后台异步执行
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '数据实时同步进度' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      synced(new Response(JSON.stringify({ sessions: 2, usageRows: 8, rejected: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新数据' })).toHaveTextContent('更新任务与日报中'));
+
+    await act(async () => {
+      generated(new Response(JSON.stringify(view({ digest: { ...digest('draft'), summary: '后台异步同步已更新。' }, usage: { ...usage, sessions: 14 } })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    expect(await screen.findByText('后台异步同步已更新。')).toBeInTheDocument();
+    expect(within(screen.getByText('会话').closest('.metric') as HTMLElement).getByText('14')).toBeInTheDocument();
+    expect(screen.getByText('数据已刷新')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: '数据实时同步进度' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '展开进度' })).not.toBeInTheDocument();
+  });
+
+  it('shows failure details inside the sync dialog and lets the user retry directly', async () => {
+    let failed = true;
+    digestApi({
+      'POST /api/collector/sync': () => failed ? { status: 503, body: { error: 'LOCAL_COLLECTOR_FAILED' } } : { status: 200, body: { sessions: 1, usageRows: 4, rejected: 0 } },
+      'GET /api/digests': () => ({ status: 200, body: view() }),
+      'POST /api/digests/generate': () => ({ status: 200, body: view({ digest: { ...digest('draft'), summary: '重试后成功同步。' } }) }),
+    });
+    renderPage(<DigestPage />);
+    await screen.findByText('完成方案');
+    await userEvent.click(screen.getByRole('button', { name: '刷新数据' }));
+    const dialog = await screen.findByRole('dialog', { name: '数据实时同步进度' });
+    await waitFor(() => expect(within(dialog).getByText('同步未完成')).toBeInTheDocument());
+    expect(within(dialog).getByText('日志同步失败，请稍后重试')).toBeInTheDocument();
+
+    failed = false;
+    await userEvent.click(within(dialog).getByRole('button', { name: '重试同步' }));
+    expect(await screen.findByText('重试后成功同步。')).toBeInTheDocument();
+    expect(await screen.findByText('数据已刷新')).toBeInTheDocument();
+  });
+
+  it('locks body scroll while open, closes via backdrop click, and freezes progress without regressing on error', async () => {
+    const { fetchMock } = digestApi({
+      'GET /api/digests': () => ({ status: 200, body: view() }),
+    });
+    renderPage(<DigestPage />);
+    await screen.findByText('完成方案');
+    const original = fetchMock.getMockImplementation()!;
+    let finishSync!: (response: Response) => void;
+    let finishGenerate!: (response: Response) => void;
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input) === '/api/collector/sync') return new Promise(resolve => { finishSync = resolve; });
+      if (String(input) === '/api/digests/generate') return new Promise(resolve => { finishGenerate = resolve; });
+      return original(input, init);
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: '刷新数据' }));
+    const dialog = await screen.findByRole('dialog', { name: '数据实时同步进度' });
+    expect(document.body.style.overflow).toBe('hidden');
+    expect(dialog).toHaveFocus();
+
+    // 点击遮罩层关闭弹窗并恢复页面滚动，任务继续后台执行
+    await userEvent.click(dialog.parentElement as HTMLElement);
+    expect(screen.queryByRole('dialog', { name: '数据实时同步进度' })).not.toBeInTheDocument();
+    expect(document.body.style.overflow).toBe('');
+
+    // 重新展开进入生成阶段并在失败时定格进度，不倒退
+    await userEvent.click(screen.getByRole('button', { name: '展开进度' }));
+    const reopened = await screen.findByRole('dialog', { name: '数据实时同步进度' });
+    expect(document.body.style.overflow).toBe('hidden');
+
+    await act(async () => {
+      finishSync(new Response(JSON.stringify({ sessions: 1, usageRows: 2, rejected: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    await waitFor(() => expect(within(reopened).getByText('正在识别任务价值并更新日报')).toBeInTheDocument());
+    const beforeError = Number(within(reopened).getByRole('progressbar').getAttribute('aria-valuenow'));
+    expect(beforeError).toBeGreaterThanOrEqual(66);
+
+    await act(async () => {
+      finishGenerate(new Response(JSON.stringify({ error: 'INTERNAL' }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+    });
+    await waitFor(() => expect(within(reopened).getByText('同步未完成')).toBeInTheDocument());
+    const onError = Number(within(reopened).getByRole('progressbar').getAttribute('aria-valuenow'));
+    expect(onError).toBeGreaterThanOrEqual(beforeError);
+
+    await userEvent.click(within(reopened).getByRole('button', { name: '关闭' }));
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('freezes computeSyncPercent at the exact failure progress without jumping or regressing', () => {
+    const started = 10_000;
+    const base = createInitialSyncProgress(1, true, started);
+    const runningGenerate = {
+      ...base,
+      activeStep: 'generate' as const,
+      stepStartedAt: started + 2000,
+      basePercent: 66,
+      capPercent: 96,
+      steps: base.steps.map(step => (step.key === 'generate' ? { ...step, status: 'active' as const } : { ...step, status: 'done' as const })),
+    };
+    const atFailTime = started + 5000;
+    const beforeFail = computeSyncPercent(runningGenerate, atFailTime);
+    expect(beforeFail).toBeGreaterThan(66);
+    expect(beforeFail).toBeLessThan(96);
+
+    const errored = {
+      ...runningGenerate,
+      status: 'error' as const,
+      activeStep: null,
+      finishedAt: atFailTime,
+      steps: runningGenerate.steps.map(step => (step.key === 'generate' ? { ...step, status: 'error' as const } : step)),
+    };
+    expect(computeSyncPercent(errored, atFailTime)).toBe(beforeFail);
   });
 });
 
@@ -380,7 +633,7 @@ describe('tasks page', () => {
       'GET /api/tasks?days=7&grade=A': () => ({ status: 200, body: ledger(items.slice(0,50),'a-next') }),
     });
     renderPage(<TasksPage />, STAFF_ME, '/tasks');
-    expect(await screen.findByText('另有 2 项任务待评估：配置模型后自动评估，或在员工日报中重新生成')).toBeInTheDocument();
+    expect(await screen.findByText('另有 2 项任务待评估：配置模型后自动评估，或在员工日报中点击「补评待评估任务」')).toBeInTheDocument();
     expect(screen.getAllByRole('row')).toHaveLength(51);
     await userEvent.click(screen.getByRole('button', { name: '显示更多（还有 12 项）' }));
     await waitFor(()=>expect(screen.getAllByRole('row')).toHaveLength(63));

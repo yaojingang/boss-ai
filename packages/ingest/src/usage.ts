@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import type { Actor } from '../../authz/src/index.js';
-import { USAGE_TOOLS as TOOLS, type UsageTool as Tool } from '../../contracts/src/collector.js';
+import { isUsageTool, USAGE_TOOLS as TOOLS, type AnyUsageTool as Tool } from '../../contracts/src/collector.js';
 import { safeCostNumber, type PricePresentation } from '../../contracts/src/pricing.js';
 import { pricePresentation } from '../../pricing/src/context.js';
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
@@ -60,6 +60,7 @@ export class UsageService {
 
   async overview(actor: Actor, query: UsageQuery): Promise<UsageOverview> {
     return this.read(actor, query.memberId, async (client, target, timezone) => {
+      await this.assertKnownTool(client, query.tool);
       const { from, to, dates } = dayRange(this.now(), timezone, query.days);
       const params = [target.id, from, to, query.tool ?? null];
       const where = 'member_id = $1 AND local_date BETWEEN $2::date AND $3::date AND ($4::text IS NULL OR tool = $4)';
@@ -92,6 +93,7 @@ export class UsageService {
 
   async sessions(actor: Actor, query: UsageQuery & { readonly q?: string | undefined; readonly cursor?: string | undefined; readonly limit: number }): Promise<{ items: SessionRow[]; nextCursor: string | null }> {
     return this.read(actor, query.memberId, async (client, target, timezone) => {
+      await this.assertKnownTool(client, query.tool);
       const { from, to } = dayRange(this.now(), timezone, query.days);
       const showPrompts = target.prompts !== 'hidden';
       const params: unknown[] = [target.id, from, to, timezone, query.tool ?? null];
@@ -105,7 +107,7 @@ export class UsageService {
         WHERE ts.org_id=s.org_id AND ts.session_id=s.id AND t.private)`);
       if (query.q) {
         params.push(`%${query.q.replace(/[\\%_]/g, char => `\\${char}`)}%`);
-        where.push(showPrompts ? `(s.project ILIKE $${params.length} OR s.prompt_summary ILIKE $${params.length})` : `s.project ILIKE $${params.length}`);
+        where.push(showPrompts ? `(s.project ILIKE $${params.length} OR s.task_summary ILIKE $${params.length} OR s.prompt_summary ILIKE $${params.length})` : `s.project ILIKE $${params.length}`);
       }
       if (query.cursor) {
         const [at, id] = decodeCursor(query.cursor);
@@ -117,7 +119,7 @@ export class UsageService {
         id: string; tool: Tool; external_id: string; parent_external_id: string | null; project: string; prompt_summary: string | null;
         turns: number; started_at: Date; cursor_at: string; input: string; output: string; cache_read: string; cache_write: string; cost: string;
       }>(
-        `SELECT s.id, s.tool, s.external_id, s.parent_external_id, s.project, s.prompt_summary, s.turns, s.started_at,
+        `SELECT s.id, s.tool, s.external_id, s.parent_external_id, s.project, coalesce(s.task_summary, s.prompt_summary) AS prompt_summary, s.turns, s.started_at,
                 to_char(s.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at,
                 sum(r.input)::text AS input, sum(r.output)::text AS output, sum(r.cache_read)::text AS cache_read, sum(r.cache_write)::text AS cache_write, sum(r.cost_minor)::text AS cost
            FROM boss.ai_sessions s JOIN boss.usage_records r ON r.org_id = s.org_id AND r.session_id = s.id
@@ -144,6 +146,12 @@ export class UsageService {
         nextCursor: rows.length > query.limit && last ? Buffer.from(JSON.stringify([last.cursor_at, last.id])).toString('base64url') : null,
       };
     }, false);
+  }
+
+  private async assertKnownTool(client: PoolClient, tool: Tool | undefined): Promise<void> {
+    if (!tool || isUsageTool(tool)) return;
+    const custom = await client.query('SELECT 1 FROM boss.ai_workbenches WHERE tool_key = $1 LIMIT 1', [tool]);
+    if (!custom.rowCount) throw fail('VALIDATION', [{ path: 'tool', message: 'UNKNOWN_TOOL' }]);
   }
 
   private async read<T>(actor: Actor, memberId: string | undefined, work: (client: PoolClient, target: TargetMember, timezone: string) => Promise<T>, readOnly = true): Promise<T> {

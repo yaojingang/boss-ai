@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MeView, MemberView } from '../../../packages/contracts/src/members.js';
 import { AuthContext } from '../src/auth.js';
 import { MembersPage } from '../src/members.js';
@@ -171,5 +171,108 @@ describe('members page', () => {
     await userEvent.type(await screen.findByLabelText('新部门名称'), '交付部');
     await userEvent.click(screen.getByRole('button', { name: '添加部门' }));
     expect(api.calls.find(call => call.path === '/api/departments' && call.method === 'POST')?.body).toEqual({ name: '交付部' });
+  });
+
+  it('reloads the member table after granting/revoking roles and resetting password', async () => {
+    let roles: MemberView['roles'] = [];
+    let account: MemberView['account'] = 'none';
+    let grants: unknown[] = [];
+    adminApi({
+      'GET /api/members?limit=50': () => ({ status: 200, body: { items: [admin, { ...staff, roles, account }], nextCursor: null } }),
+      'GET /api/members/m-staff/grants': () => ({ status: 200, body: grants }),
+      'POST /api/members/m-staff/grants': () => {
+        roles = ['department_lead'];
+        grants = [{ id: 'g-1', role: 'department_lead', department: { id: 'd-rd', name: '研发部' }, validUntil: null, createdAt: '2026-11-09T10:00:00Z' }];
+        return { status: 201, body: grants[0] };
+      },
+      'DELETE /api/grants/g-1': () => {
+        roles = [];
+        grants = [];
+        return { status: 204 };
+      },
+      'PUT /api/members/m-staff/password': () => {
+        account = { status: 'active' };
+        return { status: 204 };
+      },
+    });
+    renderAs(ADMIN_ME);
+    const staffRow = () => screen.getByText('研发员工').closest('tr')!;
+    await userEvent.click(within(await screen.findByText('研发员工').then(el => el.closest('tr')!)).getByRole('button', { name: '编辑' }));
+    await userEvent.selectOptions(await screen.findByLabelText('角色'), 'department_lead');
+    await userEvent.selectOptions(screen.getByLabelText('负责部门'), 'd-rd');
+    await userEvent.click(screen.getByRole('button', { name: '授予' }));
+    expect(await within(staffRow()).findByText('部门负责人')).toBeInTheDocument();
+
+    const grantRow = screen.getByText('部门负责人 · 研发部').closest('.grant-row')!;
+    await userEvent.click(within(grantRow as HTMLElement).getByRole('button', { name: '撤销' }));
+    expect(await within(staffRow()).findByText('员工')).toBeInTheDocument();
+
+    await userEvent.type(screen.getByLabelText('新密码'), 'new-valid-password-1');
+    await userEvent.click(screen.getByRole('button', { name: '重置密码' }));
+    expect(await within(staffRow()).findByText('已开通')).toBeInTheDocument();
+  });
+
+  it('keeps human owner choices when editing an agent found by search', async () => {
+    const agent: MemberView = { id: 'm-agent', kind: 'agent', name: '巡检 Agent', email: null, status: 'active', department: null, owner: { id: 'm-staff', name: '研发员工' }, roles: [], account: null };
+    adminApi({
+      'GET /api/members?limit=50': () => ({ status: 200, body: { items: [admin, staff, agent], nextCursor: null } }),
+      'GET /api/members?limit=50&q=%E5%B7%A1%E6%A3%80': () => ({ status: 200, body: { items: [agent], nextCursor: null } }),
+      'GET /api/members/m-agent/grants': () => ({ status: 200, body: [] }),
+    });
+    renderAs(ADMIN_ME);
+    await screen.findByText('巡检 Agent');
+    await userEvent.type(screen.getByRole('searchbox', { name: '搜索成员' }), '巡检{Enter}');
+    const row = (await screen.findByText('巡检 Agent')).closest('tr')!;
+    await userEvent.click(within(row).getByRole('button', { name: '编辑' }));
+    const ownerSelect = await screen.findByLabelText('负责人');
+    expect(within(ownerSelect).getByRole('option', { name: '研发员工' })).toBeInTheDocument();
+    expect(within(ownerSelect).getByRole('option', { name: 'Acme 管理员' })).toBeInTheDocument();
+    expect(ownerSelect).toHaveValue('m-staff');
+  });
+
+  it('guides admin to self password menu when editing themselves and allows updating admin base path', async () => {
+    let adminPath = '/';
+    const selfAdmin: MemberView = { ...admin, id: ADMIN_ME.member.id };
+    const api = adminApi({
+      'GET /api/members?limit=50': () => ({ status: 200, body: { items: [selfAdmin, staff], nextCursor: null } }),
+      'GET /api/members/m-yao/grants': () => ({ status: 200, body: [] }),
+      'GET /api/site': () => ({ status: 200, body: { adminPath, locked: false } }),
+      'PUT /api/site/admin-path': call => {
+        adminPath = (call.body as { adminPath: string }).adminPath;
+        return { status: 200, body: { adminPath, locked: false } };
+      },
+    });
+    renderAs(ADMIN_ME);
+    const selfRow = (await screen.findByText('Acme 管理员')).closest('tr')!;
+    await userEvent.click(within(selfRow).getByRole('button', { name: '编辑' }));
+    expect(screen.queryByRole('button', { name: '重置密码' })).not.toBeInTheDocument();
+    expect(screen.getByText(/修改本人密码请点击左下角/)).toBeInTheDocument();
+
+    const pathInput = await screen.findByLabelText('管理后台路径');
+    await userEvent.clear(pathInput);
+    await userEvent.type(pathInput, '/ops-console');
+    await userEvent.click(screen.getByRole('button', { name: '更新路径' }));
+    expect(await screen.findByText(/后台路径已更新为 \/ops-console/)).toBeInTheDocument();
+    expect(api.calls.find(call => call.path === '/api/site/admin-path')?.body).toEqual({ adminPath: '/ops-console' });
+  });
+
+  it('refreshes current auth profile when editing self', async () => {
+    const refresh = vi.fn(async () => {});
+    const selfAdmin: MemberView = { ...admin, id: ADMIN_ME.member.id };
+    adminApi({
+      'GET /api/members?limit=50': () => ({ status: 200, body: { items: [selfAdmin, staff], nextCursor: null } }),
+      [`PATCH /api/members/${ADMIN_ME.member.id}`]: () => ({ status: 200, body: { ...selfAdmin, department: { id: 'd-rd', name: '研发部' } } }),
+      [`GET /api/members/${ADMIN_ME.member.id}/grants`]: () => ({ status: 200, body: [] }),
+    });
+    render(
+      <AuthContext.Provider value={{ me: ADMIN_ME, signOut: async () => {}, refresh }}>
+        <MembersPage />
+      </AuthContext.Provider>,
+    );
+    const selfRow = (await screen.findByText('Acme 管理员')).closest('tr')!;
+    await userEvent.click(within(selfRow).getByRole('button', { name: '编辑' }));
+    await userEvent.selectOptions(screen.getByLabelText('部门'), 'd-rd');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 });

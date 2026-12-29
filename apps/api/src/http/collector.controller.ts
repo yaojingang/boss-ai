@@ -1,10 +1,11 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req } from '@nestjs/common';
 import { z } from 'zod';
-import { sessionsBatchSchema, usageToolSchema, collectorDiagnosticsSchema, collectorPrivacySchema } from '../../../../packages/contracts/src/collector.js';
+import { anyUsageToolSchema, sessionsBatchSchema, collectorDiagnosticsSchema, collectorPrivacySchema } from '../../../../packages/contracts/src/collector.js';
 import { fail } from '../../../../packages/iam/src/errors.js';
 import type { DeviceContext, DeviceService } from '../../../../packages/ingest/src/devices.js';
 import type { IngestService } from '../../../../packages/ingest/src/ingest.js';
 import type { UsageService } from '../../../../packages/ingest/src/usage.js';
+import type { SessionSummarizerService } from '../../../../packages/work/src/session-summarizer.js';
 import { enforce, type RateLimiter } from './rate-limit.js';
 import type { HttpRequest, RequestAuth } from './request-auth.js';
 
@@ -12,6 +13,7 @@ export interface CollectorControllerPorts {
   readonly devices: DeviceService;
   readonly ingest: IngestService;
   readonly usage: UsageService;
+  readonly sessionSummarizer?: SessionSummarizerService | undefined;
   readonly request: RequestAuth;
   readonly limiter?: RateLimiter;
 }
@@ -19,7 +21,7 @@ export interface CollectorControllerPorts {
 const usageQuerySchema = z.object({
   memberId: z.string().max(64).optional(),
   days: z.enum(['7', '30']).default('7').transform(value => Number(value) as 7 | 30),
-  tool: usageToolSchema.optional(),
+  tool: anyUsageToolSchema.optional(),
 });
 
 const sessionsQuerySchema = usageQuerySchema.extend({
@@ -37,7 +39,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
 const MINUTE = 60_000;
 
 /** 采集器接口（设备令牌）与“AI 工作台采集”“Token 用量”页接口（会话 Cookie）。 */
-export function createCollectorControllers({ devices, ingest, usage, request, limiter }: CollectorControllerPorts) {
+export function createCollectorControllers({ devices, ingest, usage, sessionSummarizer, request, limiter }: CollectorControllerPorts) {
   async function requireDevice(req: HttpRequest): Promise<DeviceContext> {
     const header = req.headers.authorization ?? '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
@@ -69,6 +71,14 @@ export function createCollectorControllers({ devices, ingest, usage, request, li
       return devices.reportStatus(await requireDevice(req), parse(collectorDiagnosticsSchema, body));
     }
 
+    @Post('collector/summarize-sessions')
+    @HttpCode(200)
+    async summarizeSessions(@Req() req: HttpRequest, @Body() body: unknown) {
+      const device = await requireDevice(req);
+      if (!sessionSummarizer) return { enabled: false, reason: 'disabled', summaries: [] };
+      return sessionSummarizer.summarizeForOrg(device.orgId, body);
+    }
+
 
   }
 
@@ -77,37 +87,43 @@ export function createCollectorControllers({ devices, ingest, usage, request, li
     @Patch('collector/privacy')
     @HttpCode(204)
     async privacy(@Req() req: HttpRequest, @Body() body: unknown) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       await devices.setPrivacy(actor, parse(collectorPrivacySchema, body).uploadPrompts);
     }
     @Get('collector')
     async collector(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req);
+      const { actor } = await request.require(req, { scope: 'admin:data:read' });
       return devices.collector(actor, parse(z.object({ memberId: z.string().max(64).optional() }), req.query).memberId);
     }
 
     @Post('devices/pairing-codes')
     async pairingCode(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
       return devices.createPairingCode(actor);
+    }
+
+    @Patch('devices/:id/policy')
+    async updatePolicy(@Req() req: HttpRequest, @Param('id') id: string, @Body() body: unknown) {
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:site:write' });
+      return devices.updatePolicy(actor, id, body);
     }
 
     @Delete('devices/:id')
     @HttpCode(204)
     async revoke(@Req() req: HttpRequest, @Param('id') id: string) {
-      const { actor } = await request.require(req, { csrf: true });
+      const { actor } = await request.require(req, { csrf: true, scope: 'admin:data:delete' });
       await devices.revoke(actor, id);
     }
 
     @Get('usage')
     async overview(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req);
+      const { actor } = await request.require(req, { scope: 'admin:data:read' });
       return usage.overview(actor, parse(usageQuerySchema, req.query));
     }
 
     @Get('usage/sessions')
     async sessions(@Req() req: HttpRequest) {
-      const { actor } = await request.require(req);
+      const { actor } = await request.require(req, { scope: 'admin:data:read' });
       return usage.sessions(actor, parse(sessionsQuerySchema, req.query));
     }
   }

@@ -57,10 +57,10 @@ describe('usage records', () => {
        VALUES ($1, $2, $3, 'codex', 'gpt-6.1', '2026-11-09T03:00:00Z', -1, 1, 1, 1)`, [orgA, member, session]))).rejects.toThrow(/usage_records_counts_nonnegative/);
   });
 
-  it('rejects unknown tools', async () => {
+  it('rejects malformed tool identifiers at the database constraint layer', async () => {
     await expect(withOrgTransaction(database.runtime, { orgId: orgA }, tx => tx.client.query(
       `INSERT INTO boss.ai_sessions (org_id, member_id, tool, external_id, project, started_at, ended_at)
-       VALUES ($1, $2, 'notepad', 'x', 'p', now(), now())`, [orgA, member]))).rejects.toThrow(/ai_sessions_tool_valid/);
+       VALUES ($1, $2, 'Notepad!', 'x', 'p', now(), now())`, [orgA, member]))).rejects.toThrow(/ai_sessions_tool_valid/);
   });
 
   it('isolates devices, sessions, usage and daily rollups by organization', async () => {

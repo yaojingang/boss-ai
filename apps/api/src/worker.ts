@@ -2,6 +2,7 @@ import { loadFeishuCallbackConfig } from '../../../packages/push/src/feishu-call
 import { DigestCardService } from '../../../packages/work/src/digest-cards.js';
 import { Redis } from 'ioredis';
 import pg from 'pg';
+import { LlmSettingsService } from '../../../packages/work/src/llm-settings.js';
 import { loadLlmConfig, OpenAiDigestModel } from '../../../packages/work/src/openai.js';
 import { DigestPipeline } from '../../../packages/work/src/pipeline.js';
 import { refreshDigests } from '../../../packages/work/src/scheduler.js';
@@ -18,14 +19,20 @@ import { loadLiekanConfig } from '../../../packages/integrations/src/liekan/prot
 import { LiekanService } from '../../../packages/integrations/src/liekan/service.js';
 import { integrationSource,touchIntegration } from '../../../packages/ingest/src/sources.js';
 import { EvidenceService } from '../../../packages/work/src/evidence.js';
+import { SiteSettingsService } from '../../../packages/iam/src/site-settings.js';
 
 const config = loadConfig(process.env);
 const liekanConfig=loadLiekanConfig(process.env);
 // BullMQ 的阻塞连接要求 maxRetriesPerRequest 为 null。
 const connection = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
 const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 4 });
+const site = new SiteSettingsService(pool, { defaultAdminPath: config.adminPath, locked: config.adminPathLocked });
 const llm = loadLlmConfig(process.env);
-const pipeline = new DigestPipeline(pool, llm ? new OpenAiDigestModel(llm) : null);
+const llmSettings = new LlmSettingsService(pool, {
+  encryptionSecret: process.env.BOSS_LLM_SETTINGS_SECRET || config.databaseUrl,
+  envFallback: llm,
+});
+const pipeline = new DigestPipeline(pool, llm ? new OpenAiDigestModel(llm) : null, { llmResolver: orgId => llmSettings.resolveForOrg(orgId) });
 const feishu = loadFeishuBotConfig(process.env);
 const feishuAppConfig = loadFeishuAppConfig(process.env);
 const feishuCallbackConfig = loadFeishuCallbackConfig(process.env);
@@ -49,7 +56,7 @@ const worker = await startSystemWorker(connection, {
   },
   push: {
     cycle: async () => {
-      const result = await runPushCycle(pool, bot, appUrl, new Date(), memberDigests, weeklyReview,liekan);
+      const result = await runPushCycle(pool, bot, appUrl, new Date(), memberDigests, weeklyReview, liekan, () => site.getAdminPath());
       if (result.queued || result.delivered) process.stdout.write(`${new Date().toISOString()} push: ${result.queued} queued, ${result.delivered} delivered\n`);
       return result;
     },

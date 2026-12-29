@@ -82,4 +82,32 @@ describe('native collector scheduler', () => {
     expect(() => scheduler.install(60_000)).toThrow(/平台/);
     expect(scheduler.status()).toBeNull();
   });
+
+  it('registers and removes a Linux systemd --user service when systemd user bus is available', () => {
+    const home = directory();
+    const calls: { file: string; args: readonly string[] }[] = [];
+    let enabled = false;
+    const scheduler = new NativeScheduler({
+      platform: 'linux', home, directory: join(home, 'config'), node: '/usr/bin/node', cli: '/opt/boss/cli.js',
+      run(file, args) {
+        calls.push({ file, args });
+        if (args[1] === 'show-environment') return 'HOME=/home/dev';
+        if (args[1] === 'is-enabled') { if (!enabled) throw new Error('disabled'); return 'enabled'; }
+        if (args[1] === 'enable') enabled = true;
+        if (args[1] === 'disable') enabled = false;
+        return '';
+      },
+    });
+    expect(scheduler.supported).toBe(true);
+    scheduler.install(900_000);
+    const status = scheduler.status()!;
+    expect(status).toMatchObject({ platform: 'linux', enabled: true, intervalMs: 900_000 });
+    const unit = readFileSync(status.file, 'utf8');
+    expect(unit).toContain('Restart=on-failure');
+    expect(unit).toContain('_managed');
+    expect(calls.some(call => call.file === 'systemctl' && call.args.includes('enable'))).toBe(true);
+    scheduler.remove();
+    expect(existsSync(status.file)).toBe(false);
+    expect(scheduler.status()).toBeNull();
+  });
 });

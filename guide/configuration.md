@@ -31,7 +31,7 @@ docker compose up -d --force-recreate api worker
 | BOSS_PUBLIC_URL | 用户访问的 HTTPS 站点，包含实际非标准端口 |
 | BOSS_TLS_CERT | 覆盖域名的证书完整链文件 |
 | BOSS_TLS_KEY | 配对私钥，限制读取权限 |
-| BOSS_ADMIN_EMAIL | 首管理员邮箱，安装前填写 |
+| BOSS_ADMIN_EMAIL | 首管理员登录账号，默认 `admin`（可为用户名或邮箱） |
 | BOSS_ORG_NAME | 示例团队，替换为本公司名称 |
 | BOSS_ADMIN_NAME | 管理员 |
 | BOSS_BIND_ADDRESS | 127.0.0.1；公网部署按需使用 0.0.0.0 |
@@ -136,9 +136,10 @@ BOSS_SMTP_FROM=report@example.com
 
 | 参数 | 默认值与用途 |
 | --- | --- |
-| BOSS_SESSION_HOURS | 8，会话绝对有效小时数 |
-| BOSS_SESSION_IDLE_MINUTES | 30，空闲失效分钟数 |
-| BOSS_LOCAL_SESSION_PERSISTENCE | 本机 HTTP 开发专用，生产禁止 true |
+| BOSS_SESSION_PERSISTENCE | 默认 true（未显式设时长时生效）；启用 400 天自动滑动续期 Cookie，活跃访问自动顺延，退出/改密/停用立即失效；设 false 可切回固定时长 |
+| BOSS_SESSION_HOURS | 8，关闭持久会话时的绝对有效小时数 |
+| BOSS_SESSION_IDLE_MINUTES | 30，关闭持久会话时的空闲失效分钟数 |
+| BOSS_LOCAL_SESSION_PERSISTENCE | 本机 HTTP 开发兼容参数，生产禁止 true |
 | BOSS_LOCAL_COLLECTOR_HOME | 本机开发 API 使用的绝对采集配置目录，生产禁止 |
 | BOSS_COLLECTOR_HOME | 成员电脑采集目录，默认 ~/.boss-collector |
 | BOSS_COLLECTOR_TOKEN_STORE | 默认平台钥匙串或受限文件；file 显式用文件 |

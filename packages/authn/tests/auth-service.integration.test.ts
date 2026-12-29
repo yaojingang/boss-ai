@@ -101,4 +101,55 @@ describe('AuthService', () => {
     const accounts = await auth.accountsFor([memberId, '00000000-0000-4000-8000-000000000000']);
     expect([...accounts.entries()]).toEqual([[memberId, { status: 'active' }]]);
   });
+
+  it('changes password only after verifying current password, revokes other sessions and rotates the active one', async () => {
+    clock = new Date('2026-11-09T07:00:00Z');
+    await database.owner.query('UPDATE boss_auth.accounts SET failed_attempts = 0, locked_until = NULL');
+    const otherDevice = await auth.login('a@example.com', 'another long password');
+    if (!otherDevice.ok) throw new Error('login failed');
+
+    expect(await auth.changePassword({ orgId, memberId }, 'wrong current password', 'brand new password 1')).toEqual({ ok: false, reason: 'INVALID_CURRENT_PASSWORD' });
+    expect(await auth.changePassword({ orgId, memberId: '00000000-0000-4000-8000-000000000099' }, 'another long password', 'brand new password 1')).toEqual({ ok: false, reason: 'NO_LOCAL_PASSWORD' });
+
+    const changed = await auth.changePassword({ orgId, memberId }, 'another long password', 'brand new password 1', { rotateSession: true });
+    expect(changed.ok).toBe(true);
+    if (!changed.ok || !changed.session) throw new Error('expected rotated session');
+    expect(await auth.authenticate(otherDevice.sessionToken)).toBeNull();
+    expect(await auth.authenticate(changed.session.sessionToken)).toMatchObject({ orgId, memberId });
+    expect(await auth.login('a@example.com', 'another long password')).toEqual({ ok: false });
+    expect((await auth.login('a@example.com', 'brand new password 1')).ok).toBe(true);
+  });
+
+  it('slides persistent session expiry forward across long active intervals while still revoking on logout', async () => {
+    const days400 = 400 * 24 * 3600_000;
+    const slidingAuth = new AuthService(
+      database.auth,
+      { absoluteMs: days400, idleMs: days400, maxFailures: 3, lockMs: 15 * 60_000, sliding: true, renewAfterMs: 24 * 3600_000 },
+      now,
+    );
+    clock = new Date('2026-11-10T00:00:00Z');
+    const login = await slidingAuth.login('a@example.com', 'brand new password 1');
+    if (!login.ok) throw new Error('sliding login failed');
+
+    // Within 24h: valid, no renewal needed
+    clock = new Date('2026-11-10T12:00:00Z');
+    const sameDay = await slidingAuth.authenticate(login.sessionToken);
+    expect(sameDay).toMatchObject({ orgId, memberId, renewed: false });
+
+    // 300 days later: still valid and slides expiry +400 days from now
+    clock = new Date(Date.parse('2026-11-10T00:00:00Z') + 300 * 86_400_000);
+    const renewed1 = await slidingAuth.authenticate(login.sessionToken);
+    expect(renewed1).toMatchObject({ orgId, memberId, renewed: true });
+    expect(renewed1!.expiresAt.getTime()).toBe(clock.getTime() + days400);
+
+    // Another 300 days later (600 days after initial login): still alive and slides again
+    clock = new Date(clock.getTime() + 300 * 86_400_000);
+    const renewed2 = await slidingAuth.authenticate(login.sessionToken);
+    expect(renewed2).toMatchObject({ orgId, memberId, renewed: true });
+    expect(renewed2!.expiresAt.getTime()).toBe(clock.getTime() + days400);
+
+    // Explicit logout immediately revokes the persistent session
+    await slidingAuth.logout(renewed2!.sessionId);
+    expect(await slidingAuth.authenticate(login.sessionToken)).toBeNull();
+  });
 });

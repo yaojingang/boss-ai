@@ -1,6 +1,8 @@
 import { PriceBooksPanel } from './price-books.js';
 import { useEffect, useState, type FormEvent } from 'react';
 import { valueModelCreateSchema, type ValueModelVersion, type ValueModelsView } from '../../../packages/contracts/src/value-models.js';
+import { fromPoints10Input, reviewPoints10Schema } from '../../../packages/contracts/src/tasks.js';
+import { points10 } from './format.js';
 import { ReassessmentsPanel } from './reassessments.js';
 import { api, ApiError } from './api.js';
 
@@ -14,11 +16,20 @@ const DIMENSIONS = [
 const progress = (value: number) => Math.max(0, Math.min(100, (Number.isFinite(value) ? value : 0) * 3.33));
 const GRADES = [['A', '高价值：客户交付、商机、核心能力'], ['B', '有价值：产品改进、降本、提效'], ['C', '例行：维护、日常事务'], ['D', '低关联：个人、行政']] as const;
 
+function parseBand10(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  const num = Number(trimmed);
+  if (!reviewPoints10Schema.shape.points.safeParse(num).success || num < 0.1) return Number.NaN;
+  return fromPoints10Input(num);
+}
+
 /** 沿用原型三块面板；保存创建新版本，历史版本只允许重新启用。 */
 export function ValueModelsPage() {
   const [view, setView] = useState<ValueModelsView | null>(null);
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState<ValueModelVersion | null>(null);
+  const [bandText, setBandText] = useState<Record<'A' | 'B' | 'C', string>>({ A: '', B: '', C: '' });
   const [projects, setProjects] = useState('');
   const [pricing,setPricing]=useState(false);
   const [reassessing, setReassessing] = useState(false);
@@ -59,8 +70,13 @@ export function ValueModelsPage() {
   const active = model.version === view.active.version;
   const weightTotal = Object.values(model.weights).reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0);
   const issue = parsed.error?.issues[0]?.path[0];
-  const validation = issue === 'weights' ? '权重须为 0–100 的整数，合计 100' : issue === 'gradeBands' ? '等级线须为 1–100 的整数，且 A > B > C' : '重点项目最多 30 项，每项 1–80 字且不可重复';
-  const ranges = { A: `≥ ${model.gradeBands.A}`, B: `${model.gradeBands.B}–${model.gradeBands.A - 1}`, C: `${model.gradeBands.C}–${model.gradeBands.B - 1}`, D: Number.isFinite(model.gradeBands.C) ? `< ${model.gradeBands.C}` : '待填写' };
+  const validation = issue === 'weights' ? '权重须为 0–100 的整数，合计 100' : issue === 'gradeBands' ? '等级线须为 0.1–10 的数值（最多 1 位小数），且 A > B > C' : '重点项目最多 30 项，每项 1–80 字且不可重复';
+  const ranges = {
+    A: `≥ ${points10(model.gradeBands.A)}`,
+    B: `${points10(model.gradeBands.B)}–${points10(model.gradeBands.A - 1)}`,
+    C: `${points10(model.gradeBands.C)}–${points10(model.gradeBands.B - 1)}`,
+    D: Number.isFinite(model.gradeBands.C) ? `< ${points10(model.gradeBands.C)}` : '待填写',
+  };
 
   return <><form className="value-model-page" onSubmit={save}>
     <div className="toolbar">
@@ -69,7 +85,7 @@ export function ValueModelsPage() {
         {!editing && <button className="btn" type="button" disabled={busy} aria-expanded={pricing} onClick={()=>setPricing(value=>!value)}>价目版本</button>}
         {!editing && active && view.canManage && <button className="btn" type="button" disabled={busy} onClick={() => setReassessing(value => !value)}>按日期重评</button>}
         {editing ? <><button className="btn" type="button" disabled={busy} onClick={() => { setDraft(null); setError(null); }}>取消</button><button className="btn primary" type="submit" disabled={busy || !parsed.success}>{busy ? '保存中' : '保存并生效'}</button></>
-          : view.canManage && (active ? <button className="btn" type="button" disabled={busy} onClick={() => { setDraft(model); setProjects(model.focusProjects.join('\n')); setError(null); }}>编辑模型</button>
+          : view.canManage && (active ? <button className="btn" type="button" disabled={busy} onClick={() => { setDraft(model); setBandText({ A: points10(model.gradeBands.A), B: points10(model.gradeBands.B), C: points10(model.gradeBands.C) }); setProjects(model.focusProjects.join('\n')); setError(null); }}>编辑模型</button>
             : <button className="btn primary" type="button" disabled={busy} onClick={() => void change(() => api(`/api/value-models/${model.version}/activate`, { method: 'POST', body: { baseVersion: view.active.version } }))}>启用此版本</button>)}
       </div>
     </div>
@@ -86,10 +102,14 @@ export function ValueModelsPage() {
       </section>
       <div className="stack">
         <section className="panel">
-          <div className="panel-head"><h3>等级</h3></div>
+          <div className="panel-head"><h3>等级（满分 10 分）</h3></div>
           <div className="panel-body kv">{GRADES.map(([grade, description]) => <div className="model-grade-row" key={grade}>
             <span className={`grade ${grade}`}>{grade}</span><span>{description}</span>
-            {editing && grade !== 'D' ? <input className="input model-number" type="number" aria-label={`${grade} 级最低分`} min="1" max="100" step="1" disabled={busy} value={Number.isNaN(model.gradeBands[grade]) ? '' : model.gradeBands[grade]} onChange={event => setDraft({ ...model, gradeBands: { ...model.gradeBands, [grade]: event.target.valueAsNumber } })} /> : <b>{ranges[grade]}</b>}
+            {editing && grade !== 'D' ? <input className="input model-number" type="text" inputMode="decimal" aria-label={`${grade} 级最低分`} disabled={busy} value={bandText[grade]} onChange={event => {
+              const raw = event.target.value;
+              setBandText(current => ({ ...current, [grade]: raw }));
+              setDraft({ ...model, gradeBands: { ...model.gradeBands, [grade]: parseBand10(raw) } });
+            }} /> : <b>{ranges[grade]}</b>}
           </div>)}</div>
         </section>
         <section className="panel">
@@ -98,6 +118,6 @@ export function ValueModelsPage() {
         </section>
       </div>
     </div>
-    <div className="info">金额规则：任务能关联合同、商机金额或可计算的节省成本时显示金额；没有证据时只给等级和依据，不估算金额。每次评估记录模型版本，管理者复核修改后留痕。</div>
+    <div className="info">计分与金额规则：单任务按五维加权评分（满分 10 分），个人日度与月度总分按已完成非私人工作任务求和（「个人与行政」单列不计总分）。任务能关联合同、商机金额或可计算节省成本时显示金额；每次评估记录模型版本，管理者复核修改后留痕。</div>
   </form>{reassessing && !editing && <ReassessmentsPanel version={view.active.version} />}{pricing&&!editing&&<PriceBooksPanel/>}</>;
 }

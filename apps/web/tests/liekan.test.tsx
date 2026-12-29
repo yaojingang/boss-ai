@@ -22,6 +22,13 @@ it('keeps disabled integration actions unavailable and reports load failures',as
   const view=render(<LiekanIntegration/>);expect(await screen.findAllByText('未启用')).toHaveLength(2);expect(screen.getByRole('button',{name:'拉取与对账'})).toBeDisabled();view.unmount();
   fakeApi({'GET /api/integrations/liekan':()=>({status:503})});render(<LiekanIntegration/>);expect(await screen.findByRole('alert')).toHaveTextContent('猎看集成状态加载失败');
 });
+it('treats a 404 org-scoped integration response as disabled without showing an error alert',async()=>{
+  fakeApi({'GET /api/integrations/liekan':()=>({status:404,body:{error:'NOT_FOUND'}})});
+  render(<LiekanIntegration/>);
+  expect(await screen.findAllByText('未启用')).toHaveLength(2);
+  expect(screen.getByRole('button',{name:'拉取与对账'})).toBeDisabled();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
 it('queries the completed business day when the first pull creates its receipt',async()=>{
   let pulled=false;
   const api=fakeApi({

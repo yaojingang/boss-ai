@@ -1,10 +1,12 @@
 import type { IncomingHttpHeaders } from 'node:http';
 import type { PoolClient } from 'pg';
 import type { Actor } from '../../authz/src/index.js';
+import { buildAdminUrl } from '../../contracts/src/site.js';
 import type { DigestCardResult, DigestCardValue } from '../../contracts/src/digest-cards.js';
 import { withOrgTransaction, type ConnectionPool } from '../../database/src/transactions.js';
 import { DomainError, fail } from '../../iam/src/errors.js';
 import { digestEditCard, memberDigestCard } from './cards.js';
+import { readMemberCardStats } from './member-digests.js';
 import { verifyFeishuCallback, type FeishuCallbackConfig } from './feishu-callback-protocol.js';
 
 export interface DigestInteractionPort {
@@ -62,7 +64,14 @@ function withinCallbackDeadline<T>(connection: PoolClient, deadline: number, ope
 }
 /** 仅已验签且绑定到实际私聊消息的本人操作可进入日报领域服务。 */
 export class FeishuCardCallbacks {
-  constructor(private readonly pool: ConnectionPool, private readonly config: FeishuCallbackConfig | null, private readonly digests: DigestInteractionPort, private readonly appUrl: string | null, private readonly now: () => Date = () => new Date()) {}
+  constructor(
+    private readonly pool: ConnectionPool,
+    private readonly config: FeishuCallbackConfig | null,
+    private readonly digests: DigestInteractionPort,
+    private readonly appUrl: string | null,
+    private readonly now: () => Date = () => new Date(),
+    private readonly adminPath?: (client: PoolClient, orgId: string) => Promise<string>,
+  ) {}
 
   async receive(headers: IncomingHttpHeaders, raw: Buffer | undefined) {
     const config = this.config;
@@ -98,9 +107,11 @@ export class FeishuCardCallbacks {
         const actor: Actor = { orgId: config.orgId, memberId: delivery.member_id, departmentId: null, grants: [] };
         const result = await this.digests.interact(client, actor, delivery.date, receipt ? { action: 'cancel', revision: event.value.revision } : event.value, event.form, now);
         if (!receipt) await client.query('INSERT INTO boss.feishu_card_receipts(org_id,app_id,event_id,request_hash,created_at) VALUES($1,$2,$3,$4,$5)', [config.orgId, config.appId, event.eventId, event.requestHash, now]);
-        const url = this.appUrl ? `${this.appUrl}/digest?date=${delivery.date}` : null;
+        const basePath = this.adminPath ? await this.adminPath(client, config.orgId) : '/';
+        const url = this.appUrl ? buildAdminUrl(this.appUrl, basePath, `/digest?date=${delivery.date}`) : null;
+        const stats = result.mode === 'edit' ? undefined : await readMemberCardStats(client, delivery.member_id, delivery.date);
         const card = result.mode === 'edit' ? digestEditCard(delivery.name, delivery.date, event.value.outboxId, result.snapshot, url)
-          : memberDigestCard({ name: delivery.name, date: delivery.date, done: result.snapshot.todo.done.map(item => item.text), doing: result.snapshot.todo.doing.map(item => item.text), next: result.snapshot.todo.next.map(item => item.text) }, url, { outboxId: event.value.outboxId, snapshot: result.snapshot });
+          : memberDigestCard({ name: delivery.name, date: delivery.date, done: result.snapshot.todo.done.map(item => item.text), doing: result.snapshot.todo.doing.map(item => item.text), next: result.snapshot.todo.next.map(item => item.text), ...(stats ? { stats } : {}) }, url, { outboxId: event.value.outboxId, snapshot: result.snapshot });
         return { toast: receipt ? { type: 'info', content: '该操作已处理，已刷新日报' } : result.toast, card: { type: 'raw', data: card } };
       }));
     } catch (error) {

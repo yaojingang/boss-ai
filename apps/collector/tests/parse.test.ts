@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { emptyToolCounts } from '../../../packages/contracts/src/collector.js';
 import { discoverClaude, discoverCodex } from '../src/discover.js';
 import { parseClaudeGroup, parseCodexFile, projectOf, summarize, toUploads } from '../src/parse.js';
 
@@ -106,6 +107,29 @@ describe('Codex', () => {
     const child = await parseCodexFile(files[1]!);
     expect(child).toMatchObject({ externalId: 'thread-c', parentExternalId: 'thread-p', promptSummary: null, turns: 0 });
   });
+
+  it('does not split JSONL records on Unicode line or paragraph separators', async () => {
+    const unicodeHome = mkdtempSync(join(tmpdir(), 'boss-collector-unicode-'));
+    const dir = join(unicodeHome, '.codex/sessions/2026/12/06');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'rollout-2026-12-06T11-28-33-thread-u.jsonl');
+    const rows = [
+      { type: 'session_meta', timestamp: '2026-12-06T03:28:33Z', payload: { id: 'thread-u', cwd: '/Users/me/AI Coding/boss-ai', source: 'vscode' } },
+      { type: 'turn_context', timestamp: '2026-12-06T03:28:34Z', payload: { model: 'gpt-6.2-sol' } },
+      { type: 'response_item', timestamp: '2026-12-06T03:28:35Z', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '对比香港\u2028和新加坡\u2029公司税制' }] } },
+      { type: 'event_msg', timestamp: '2026-12-06T03:29:00Z', payload: { type: 'token_count', info: { total_token_usage: { total_tokens: 500 }, last_token_usage: { total_tokens: 500, input_tokens: 400, cached_input_tokens: 300, output_tokens: 100 } } } },
+    ];
+    // 使用 CRLF 且末行不带换行符，同时确保字符串内保留原始 U+2028 / U+2029
+    writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\r\n'), 'utf8');
+    const [group] = discoverCodex(unicodeHome, new Date('2026-12-01T00:00:00Z'), new Date('2026-12-12T00:00:00Z'));
+    let issues = 0;
+    const session = await parseCodexFile(group!, () => { issues += 1; });
+    expect(issues).toBe(0);
+    expect(session).toMatchObject({ externalId: 'thread-u', project: 'boss-ai', turns: 1 });
+    expect([...session!.buckets.entries()]).toEqual([
+      ['gpt-6.2-sol|2026-12-06T03:00:00.000Z', { input: 100, output: 100, cacheRead: 300, cacheWrite: 0 }],
+    ]);
+  });
 });
 
 describe('uploads', () => {
@@ -119,6 +143,6 @@ describe('uploads', () => {
       { tool: 'claude_code', sessionExternalId: 'sess-1', model: 'claude-opus-5', bucketStart: '2026-11-09T03:00:00.000Z', input: 21, output: 8, cacheRead: 3500, cacheWrite: 0 },
     ]);
     expect(toUploads([session], { uploadPrompts: true }).sessions[0]).toHaveProperty('promptSummary', '帮我做后端方案，密钥 [已脱敏]');
-    expect(summarize([session])).toEqual({ sessions: 1, usageRows: 2, tokens: { claude_code: 4744, codex: 0 } });
+    expect(summarize([session])).toEqual({ sessions: 1, usageRows: 2, tokens: { ...emptyToolCounts(), claude_code: 4744 } });
   });
 });

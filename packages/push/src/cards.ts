@@ -1,14 +1,15 @@
 import type { DigestCardSnapshot, DigestCardValue } from '../../contracts/src/digest-cards.js';
 import { costCaption,type CostBasis } from '../../contracts/src/pricing.js';
 import { describeAttention, type AttentionItem } from '../../contracts/src/attention.js';
+import { formatPoints10 } from '../../contracts/src/tasks.js';
 
-/** 团队日报汇总：私人任务不计入；排行按平均价值分、再按等价成本。 */
+/** 团队日报汇总：私人任务不计入；排行按已完成工作任务总分、再按均分与等价成本。 */
 export interface TeamSummary {
   readonly pricing?:CostBasis;
   readonly date: string;
   readonly timezone: string;
-  readonly totals: { readonly tokens: number; readonly cost: number; readonly tasks: number; readonly average: number | null };
-  readonly members: readonly { readonly name: string; readonly tokens: number; readonly cost: number; readonly tasks: number; readonly average: number | null }[];
+  readonly totals: { readonly tokens: number; readonly cost: number; readonly tasks: number; readonly doneTasks?: number; readonly scoreSum?: number; readonly average: number | null };
+  readonly members: readonly { readonly name: string; readonly tokens: number; readonly cost: number; readonly tasks: number; readonly doneTasks?: number; readonly scoreSum?: number; readonly average: number | null }[];
   readonly grades: { readonly A: number; readonly B: number; readonly C: number; readonly D: number; readonly pending: number };
   readonly attention: readonly AttentionItem[];
 }
@@ -38,26 +39,36 @@ const card = (template: string, title: string, elements: unknown[]): FeishuCard 
 
 export const RANK_LIMIT = 10;
 
-/** 团队日报汇总卡片：总量、成员排行、价值分布、需要关注事项。 */
+/** 团队日报汇总卡片：总量、10 分制任务总分、成员排行、价值分布、需要关注事项。 */
 export function teamDigestCard(summary: TeamSummary, appUrl: string | null): FeishuCard {
-  const ranked = summary.members.slice(0, RANK_LIMIT).map((member, index) =>
-    `${index + 1}. **${md(member.name)}**　价值分 ${member.average ?? '—'} · 任务 ${member.tasks} · ${yuan(member.cost)} · ${tokens(member.tokens)}`);
+  const ranked = summary.members.slice(0, RANK_LIMIT).map((member, index) => {
+    const avgText = member.average === null ? '—' : `${formatPoints10(member.average)}/10`;
+    const sumPart = member.scoreSum !== undefined ? `总分 ${formatPoints10(member.scoreSum)} · ` : '';
+    const countPart = member.doneTasks !== undefined ? `完成 ${member.doneTasks}` : `任务 ${member.tasks}`;
+    return `${index + 1}. **${md(member.name)}**　${sumPart}均分 ${avgText} · ${countPart} · ${yuan(member.cost)} · ${tokens(member.tokens)}`;
+  });
   if (summary.members.length > RANK_LIMIT) ranked.push(`另有 ${summary.members.length - RANK_LIMIT} 人`);
   const { A, B, C, D, pending } = summary.grades;
   const attention = summary.attention.map(item => {
     const text = describeAttention(item, { timezone: summary.timezone, day: '当天' });
     return `**[${text.tag}] ${md(text.title)}**\n${md(text.detail)}`;
   });
+  const totalTasksText = summary.totals.doneTasks !== undefined
+    ? `${summary.totals.doneTasks} 项完成 / 共 ${summary.totals.tasks}`
+    : String(summary.totals.tasks);
+  const totalScoreText = summary.totals.scoreSum !== undefined
+    ? `${formatPoints10(summary.totals.scoreSum)} 分${summary.totals.average !== null ? `（均 ${formatPoints10(summary.totals.average)}/10）` : ''}`
+    : summary.totals.average === null ? '—' : `${formatPoints10(summary.totals.average)} / 10`;
   return card('blue', `团队日报 · ${dayTitle(summary.date)}`, [
     { tag: 'div', fields: [
       field('Token', tokens(summary.totals.tokens)), field('等价成本', yuan(summary.totals.cost)),
-      field('任务', String(summary.totals.tasks)), field('平均价值分', summary.totals.average === null ? '—' : String(summary.totals.average)),
+      field('任务', totalTasksText), field('任务总分（满分 10/项）', totalScoreText),
     ] },
     { tag: 'hr' },
     markdown(`**成员排行**\n${ranked.length ? ranked.join('\n') : '当天没有成员用量'}`),
     markdown(`**价值分布**\nA ${A} · B ${B} · C ${C} · D ${D}${pending ? ` · 待评估 ${pending}` : ''}`),
     ...(attention.length ? [{ tag: 'hr' }, markdown(`**需要关注**\n${attention.join('\n')}`)] : []),
-    note('私人事务不计入团队汇总 · 等价成本'+costCaption(summary.pricing??{sample:true})),
+    note('私人与行政不计入工作总分 · 等价成本'+costCaption(summary.pricing??{sample:true})),
     ...open(appUrl, '查看团队总览'),
   ]);
 }
@@ -79,17 +90,47 @@ export function testCard(sender: string, at: string, appUrl: string | null): Fei
   ]);
 }
 
-/** 员工草稿：内容由该成员的非私人任务构造，不引用原始指令或模型的未过滤摘要。 */
-export function memberDigestCard(input: { name: string; date: string; done: readonly string[]; doing: readonly string[]; next: readonly string[] }, appUrl: string | null, interaction?: { outboxId: string; snapshot: DigestCardSnapshot }): FeishuCard {
+/** 员工草稿：内容由该成员的非私人任务构造，不引用原始指令或模型的未过滤摘要；顶部附当日/本月任务数与总分。 */
+export function memberDigestCard(
+  input: {
+    name: string;
+    date: string;
+    done: readonly string[];
+    doing: readonly string[];
+    next: readonly string[];
+    stats?: {
+      readonly doneCount: number;
+      readonly doneScoreSum: number;
+      readonly monthDoneCount?: number;
+      readonly monthDoneScoreSum?: number;
+    };
+  },
+  appUrl: string | null,
+  interaction?: { outboxId: string; snapshot: DigestCardSnapshot },
+): FeishuCard {
   const list = (title: string, items: readonly string[]) => markdown(`**${title}**\n${items.slice(0, 5).map(item => `• ${md(item)}`).join('\n') || '暂无'}`);
   const confirmed = interaction?.snapshot.status === 'confirmed';
   const value = (action: DigestCardValue['action']): DigestCardValue => ({ kind: 'digest', action, outboxId: interaction!.outboxId, revision: interaction!.snapshot.revision });
+  const totalDoneCount = Math.max(input.done.length, input.stats?.doneCount ?? 0);
+  const statsLine = input.stats
+    ? markdown(
+      `**工作统计**：今日完成 **${input.stats.doneCount}** 项 · 今日总分 **${formatPoints10(input.stats.doneScoreSum)}** 分`
+      + (input.stats.monthDoneScoreSum !== undefined
+        ? ` · 本月累计 **${formatPoints10(input.stats.monthDoneScoreSum)}** 分（${input.stats.monthDoneCount ?? 0} 项）`
+        : ''),
+    )
+    : null;
+  const moreHint = totalDoneCount > 5
+    ? note(`另有 ${totalDoneCount - 5} 项已完成任务，点击下方按钮查看按项目分类的完整日志清单`)
+    : null;
   const result = card(confirmed ? 'green' : 'blue', `我的日报${confirmed ? '已确认' : '草稿'} · ${dayTitle(input.date)}`, [
     markdown(`**${md(input.name)}**，${confirmed ? '你的日报已确认。' : '你的日报草稿已生成。'}`),
+    ...(statsLine ? [statsLine] : []),
     list('已完成', input.done), list('进行中', input.doing), list('明日待办', input.next),
+    ...(moreHint ? [moreHint] : []),
     note(interaction ? '私人事务已排除 · 卡片修改保存后需确认日报' : '私人事务已排除 · 请在网页核对、修改并确认日报'),
     ...(interaction && !confirmed ? [{ tag: 'action', actions: [callbackButton('确认', value('confirm'), 'primary'), callbackButton('修改', value('edit'))] }] : []),
-    ...open(appUrl, '查看我的日报'),
+    ...open(appUrl, '查看完整日志清单'),
   ]);
   return { ...result, config: { ...result.config, update_multi: false } };
 }
@@ -111,4 +152,15 @@ export function digestEditCard(name: string, date: string, outboxId: string, sna
     { tag: 'action', actions: [callbackButton('取消修改', value('cancel'))] },
     ...open(appUrl, '查看我的日报'),
   ]), config: { wide_screen_mode: true, update_multi: false } };
+}
+
+/** 采集器失联提醒卡片：连续 2 个工作日无心跳时私聊提醒员工检查本机自启状态。 */
+export function collectorOfflineCard(input: { name: string; date: string; devices: readonly string[] }, appUrl: string | null): FeishuCard {
+  const names = input.devices.slice(0, 5).map(device => `• ${md(device)}`).join('\n');
+  return card('amber', `采集器离线提醒 · ${dayTitle(input.date)}`, [
+    markdown(`**${md(input.name)}**，你的 AI 工作台采集器已超过 2 个工作日未上报心跳：\n${names}`),
+    markdown('请在本机终端运行 `boss-collector status` 检查状态，若已停止可执行 `boss-collector start --every 15m` 恢复自动同步。'),
+    note('同一成员 3 天内最多提醒一次 · 仅在工作日发送'),
+    ...open(appUrl, '打开采集器设置'),
+  ]);
 }

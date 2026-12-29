@@ -87,6 +87,75 @@ function bootstrapAdmin(args) {
   process.stdout.write('First administrator password is in .local/dev/admin-password\n');
 }
 
+/** 紧急找回管理后台访问路径：兼容非超级用户迁移账号与 FORCE RLS，重置为 '/' 或指定合法路径。 */
+async function resetAdminPath(args) {
+  if (args.length > 0 && !String(args[0] ?? '').trim()) throw new Error('Invalid admin path');
+  const raw = args.length > 0 ? String(args[0]).trim() : '/';
+  const target = raw === '/' ? '/' : raw.replace(/\/+$/, '');
+  const reserved = new Set(['api', 'v1', 'hooks', 'assets', 'downloads', 'help', 'healthz', 'readyz']);
+  const valid = target === '/' || (/^\/([a-z0-9][a-z0-9_-]{0,31})(\/[a-z0-9][a-z0-9_-]{0,31}){0,2}$/.test(target) && !reserved.has(target.split('/')[1]));
+  if (!valid) throw new Error('Invalid admin path');
+  const env = readEnv();
+  const pool = new pg.Pool({ connectionString: env.BOSS_MIGRATION_DATABASE_URL, max: 1 });
+  try {
+    const orgs = (await pool.query('SELECT id FROM boss_meta.org_schedules()')).rows;
+    for (const org of orgs) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT set_config('boss.org_id', $1, true)", [org.id]);
+        await client.query(
+          'INSERT INTO boss.site_settings (org_id, admin_path, updated_by, updated_at) VALUES ($1, $2, NULL, now()) ON CONFLICT (org_id) DO UPDATE SET admin_path = EXCLUDED.admin_path, updated_by = NULL, updated_at = now()',
+          [org.id, target],
+        );
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    process.stdout.write(`Admin path reset to ${target} (${orgs.length} orgs)\n`);
+  } finally {
+    await pool.end();
+  }
+}
+
+/** 全量容器发版切流后将数据库中激活态热更标记归档，保持与 web-live/current.json 复位为 builtin 一致。 */
+async function clearActiveWebRelease() {
+  const env = readEnv();
+  const pool = new pg.Pool({ connectionString: env.BOSS_MIGRATION_DATABASE_URL, max: 1 });
+  try {
+    const orgs = (await pool.query('SELECT id FROM boss_meta.org_schedules()')).rows;
+    let cleared = 0;
+    for (const org of orgs) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SELECT set_config('boss.org_id', $1, true)", [org.id]);
+        const updated = await client.query("UPDATE boss.web_releases SET active = false, status = 'archived' WHERE active = true RETURNING id, release_no");
+        if (updated.rowCount && updated.rowCount > 0) {
+          cleared += updated.rowCount;
+          await client.query(
+            "INSERT INTO boss.audit_events (org_id, actor_member_id, action, target_kind, detail) VALUES ($1, NULL, 'web_release.reset_by_fullstack', 'web_release', $2)",
+            [org.id, JSON.stringify({ clearedReleaseNos: updated.rows.map(r => r.release_no) })],
+          );
+        }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+    process.stdout.write(`Cleared active web-live releases (${cleared})\n`);
+  } finally {
+    await pool.end();
+  }
+}
+
 const commands = {
   'dev:init': init,
   async 'dev:up'() {
@@ -102,6 +171,8 @@ const commands = {
   'db:migrate': migrate,
   'runtime:provision': provisionRuntime,
   'auth:bootstrap': () => bootstrapAdmin(process.argv.slice(3)),
+  'site:reset-admin-path': () => resetAdminPath(process.argv.slice(3)),
+  'web:clear-active': () => clearActiveWebRelease(),
 };
 
 const name = process.argv[2];
